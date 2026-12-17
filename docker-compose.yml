@@ -1,0 +1,40 @@
+# Môi trường dev / chạy thử: Postgres + app (backend Rust phục vụ cả frontend tĩnh).
+#   docker compose up -d --build     → http://localhost:5000 (cửa hàng), http://localhost:5000/platform (nền tảng)
+#   docker compose up -d postgres    → chỉ DB, chạy backend bằng cargo run, frontend bằng pnpm dev
+# Giá trị bí mật dưới đây chỉ dùng cho máy dev; đổi qua file .env cạnh file này.
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      # Superuser của container chỉ để khởi tạo; app dùng role `qlbh` (không superuser) để RLS có tác dụng.
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backend/scripts/dev-db.sql:/docker-entrypoint-initdb.d/10-dev-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d qlbh"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ConnectionStrings__Postgres: postgres://qlbh:qlbh@postgres:5432/qlbh
+      Jwt__Secret: ${JWT_SECRET:-dev-only-secret-change-me-0123456789abcdef}
+      Platform__Username: ${PLATFORM_USERNAME:-admin}
+      Platform__Password: ${PLATFORM_PASSWORD:-admin12345}
+      RUST_LOG: info,sqlx=warn
+    ports:
+      - "5000:5000"
+
+volumes:
+  pgdata:

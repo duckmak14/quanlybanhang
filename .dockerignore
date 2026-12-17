@@ -1,0 +1,8 @@
+**/node_modules
+**/.next
+frontend/out
+backend/target
+backend/wwwroot
+.git
+**/.env*
+docs

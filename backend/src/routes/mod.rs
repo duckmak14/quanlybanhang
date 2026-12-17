@@ -1,0 +1,106 @@
+mod audit_log;
+mod auth;
+mod platform;
+mod shops;
+mod users;
+
+use crate::error::AppError;
+use crate::state::AppState;
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::Uri;
+use axum::routing::{get, patch, post};
+use axum::Router;
+use std::path::Path;
+use tower::util::{MapRequest, MapRequestLayer};
+use tower::Layer;
+use tower_http::catch_panic::CatchPanicLayer;
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::trace::TraceLayer;
+
+pub type App = MapRequest<Router, fn(Request) -> Request>;
+
+fn api() -> Router<AppState> {
+    Router::new()
+        // Người dùng cửa hàng.
+        .route("/auth/login", post(auth::login))
+        .route("/auth/me", get(auth::me))
+        .route("/me/password", post(auth::change_password))
+        .route("/users", get(users::list).post(users::create))
+        .route("/users/{id}", patch(users::update))
+        .route("/users/{id}/reset-password", post(users::reset_password))
+        .route("/shops", get(shops::list).post(shops::create))
+        .route("/shops/{id}", patch(shops::update))
+        .route("/audit-log", get(audit_log::list))
+        // Nền tảng.
+        .route("/platform/auth/login", post(platform::login))
+        .route("/platform/auth/me", get(platform::me))
+        .route("/platform/me/password", post(platform::change_password))
+        .route(
+            "/platform/tenants",
+            get(platform::list_tenants).post(platform::create_tenant),
+        )
+        .route("/platform/tenants/{id}", patch(platform::update_tenant))
+        .route("/platform/tenants/{id}/users", get(platform::list_tenant_users))
+        .route(
+            "/platform/tenants/{id}/users/{user_id}/reset-password",
+            post(platform::reset_tenant_user_password),
+        )
+        .fallback(|| async { AppError::NotFound("Không tìm thấy API.".to_owned()) })
+}
+
+/// Toàn bộ HTTP: `/api/*`, `/healthz`, và (nếu có `static_root`) frontend đã build tĩnh.
+pub fn app(state: AppState, static_root: Option<&Path>) -> App {
+    let mut router = Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .nest("/api", api());
+    if let Some(root) = static_root {
+        // Next export với trailingSlash: mỗi trang là `<đường dẫn>/index.html`; ServeDir tự chuyển `/x` → `/x/`.
+        let not_found = ServeFile::new(root.join("404.html"));
+        router = router.fallback_service(ServeDir::new(root).not_found_service(not_found));
+    }
+    let router = router
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(TraceLayer::new_for_http())
+        .layer(CatchPanicLayer::new())
+        .with_state(state);
+    MapRequestLayer::new(trim_api_trailing_slash as fn(Request) -> Request).layer(router)
+}
+
+/// Frontend bật `trailingSlash`: bỏ dấu `/` cuối của đường dẫn `/api/...` trước khi định tuyến. Không đụng đường dẫn
+/// trang tĩnh (ServeDir cần dấu `/` cuối để trả `index.html` của thư mục).
+fn trim_api_trailing_slash(mut req: Request) -> Request {
+    if let Some(uri) = trimmed_api_uri(req.uri()) {
+        *req.uri_mut() = uri;
+    }
+    req
+}
+
+fn trimmed_api_uri(uri: &Uri) -> Option<Uri> {
+    let path = uri.path();
+    if !path.starts_with("/api/") || !path.ends_with('/') {
+        return None;
+    }
+    let trimmed = path.trim_end_matches('/');
+    let path_and_query = match uri.query() {
+        Some(q) => format!("{trimmed}?{q}"),
+        None => trimmed.to_owned(),
+    };
+    let mut parts = uri.clone().into_parts();
+    parts.path_and_query = Some(path_and_query.parse().ok()?);
+    Uri::from_parts(parts).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trims_only_api_paths() {
+        let t = |s: &str| trimmed_api_uri(&s.parse().unwrap()).map(|u| u.to_string());
+        assert_eq!(t("/api/users/"), Some("/api/users".to_owned()));
+        assert_eq!(t("/api/audit-log/?page=2"), Some("/api/audit-log?page=2".to_owned()));
+        assert_eq!(t("/api/users"), None);
+        assert_eq!(t("/auth/login/"), None);
+        assert_eq!(t("/"), None);
+    }
+}

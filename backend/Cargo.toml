@@ -1,0 +1,31 @@
+# qlbh-api: backend Quản lý bán hàng (SaaS multi-tenant). Nền từ Alert-Aggregation (axum + sqlx + Postgres + JWT).
+# Thư viện (`src/lib.rs`) + binary, để test tích hợp trong `tests/` gọi thẳng router.
+[package]
+name = "qlbh-api"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "qlbh_api"
+path = "src/lib.rs"
+
+[[bin]]
+name = "qlbh-api"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+bcrypt = "0.19"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+jsonwebtoken = "9.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "uuid", "chrono", "json", "macros", "migrate", "derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["catch-panic", "fs", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }

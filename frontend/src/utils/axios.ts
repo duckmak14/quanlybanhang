@@ -1,0 +1,95 @@
+import axios, { AxiosInstance, AxiosRequestConfig } from 'axios';
+
+import { HOST_API } from 'src/config-global';
+
+// ----------------------------------------------------------------------
+// Hai phiên tách biệt, mỗi phiên một axios instance và một khoá sessionStorage:
+// - người dùng cửa hàng (`axiosInstance`, mặc định),
+// - trang quản trị nền tảng (`platformAxios`).
+// ----------------------------------------------------------------------
+
+export const TENANT_TOKEN_KEY = 'accessToken';
+export const PLATFORM_TOKEN_KEY = 'platformToken';
+/** Lý do bị đẩy về trang đăng nhập (hiện trên form). */
+export const LOGOUT_REASON_KEY = 'logoutReason';
+
+function withLogoutOnAuthError(instance: AxiosInstance, tokenKey: string, loginPath: string) {
+  instance.interceptors.response.use(
+    (res) => res,
+    (error) => {
+      const status = error?.response?.status;
+      const code = error?.response?.data?.code;
+      // Token hết hạn / bị thu hồi, hoặc cửa hàng bị khoá giữa phiên → về trang đăng nhập.
+      if (
+        typeof window !== 'undefined' &&
+        (status === 401 || code === 'tenant_inactive') &&
+        sessionStorage.getItem(tokenKey) &&
+        !window.location.pathname.startsWith(loginPath)
+      ) {
+        sessionStorage.removeItem(tokenKey);
+        delete instance.defaults.headers.common.Authorization;
+        sessionStorage.setItem(LOGOUT_REASON_KEY, error?.response?.data?.message ?? '');
+        window.location.href = loginPath;
+      }
+      return Promise.reject(error?.response?.data ?? error?.message ?? 'Có lỗi xảy ra.');
+    }
+  );
+  return instance;
+}
+
+const axiosInstance = withLogoutOnAuthError(
+  axios.create({ baseURL: HOST_API }),
+  TENANT_TOKEN_KEY,
+  '/auth/'
+);
+
+export const platformAxios = withLogoutOnAuthError(
+  axios.create({ baseURL: HOST_API }),
+  PLATFORM_TOKEN_KEY,
+  '/platform/login'
+);
+
+export default axiosInstance;
+
+// ----------------------------------------------------------------------
+
+export const fetcher = async (args: string | [string, AxiosRequestConfig]) => {
+  const [url, config] = Array.isArray(args) ? args : [args];
+  const res = await axiosInstance.get(url, { ...config });
+  return res.data;
+};
+
+export const platformFetcher = async (url: string) => {
+  const res = await platformAxios.get(url);
+  return res.data;
+};
+
+// ----------------------------------------------------------------------
+
+export const endpoints = {
+  auth: {
+    me: '/api/auth/me',
+    password: '/api/me/password',
+    login: '/api/auth/login',
+  },
+  auditLog: '/api/audit-log',
+  users: {
+    list: '/api/users',
+    details: (id: string) => `/api/users/${id}`,
+    resetPassword: (id: string) => `/api/users/${id}/reset-password`,
+  },
+  shops: {
+    list: '/api/shops',
+    details: (id: string) => `/api/shops/${id}`,
+  },
+  platform: {
+    login: '/api/platform/auth/login',
+    me: '/api/platform/auth/me',
+    password: '/api/platform/me/password',
+    tenants: '/api/platform/tenants',
+    tenant: (id: string) => `/api/platform/tenants/${id}`,
+    tenantUsers: (id: string) => `/api/platform/tenants/${id}/users`,
+    resetUserPassword: (tenantId: string, userId: string) =>
+      `/api/platform/tenants/${tenantId}/users/${userId}/reset-password`,
+  },
+};
