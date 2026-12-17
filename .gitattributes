@@ -1,0 +1,2 @@
+# Migration sqlx tính checksum theo byte: giữ LF trên mọi máy (Windows autocrlf sẽ đổi checksum)
+*.sql text eol=lf
