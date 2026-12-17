@@ -45,7 +45,7 @@
 6. Báo cáo
 
 ## Câu hỏi (trả lời "Duyệt, dùng mặc định" để lấy hết mặc định)
-1. **Loại quán?** Quán đồ uống / ăn uống (bàn, món, công thức trừ nguyên liệu) hay bán lẻ hàng hoá (mã vạch)? — *Mặc định: bán lẻ hàng hoá có mã vạch.*
+1. **Loại quán?** — *Đã chọn: đồ ăn đồ uống (bàn, món, size / topping, công thức trừ nguyên liệu). Lộ trình chi tiết: [`plans/fnb.md`](plans/fnb.md); các mục "Sản phẩm", "POS", "Lộ trình" ở trên được thay bằng file đó.*
 2. **Chạy ở đâu?** Cloud (xem từ xa, cần internet) hay máy tính tại quán (chạy được khi mất mạng)? — *Mặc định: cloud.*
 3. **Số cửa hàng / kho?** — *Mặc định: 1 cửa hàng, 1 kho.*
 4. **Cách tính lương chính?** Theo giờ / theo ngày công / cố định tháng? — *Mặc định: theo giờ theo ca, có phụ cấp, thưởng, phạt, ứng lương.*
