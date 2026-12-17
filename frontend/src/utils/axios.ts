@@ -135,6 +135,15 @@ export const endpoints = {
     /** Danh sách ca (`?from=&to=`), Quản lý trở lên. */
     list: (shopId: string) => `/api/shops/${shopId}/shifts`,
   },
+  kitchen: {
+    /** Món chờ + vừa xong của trạm ở quán. */
+    board: (shopId: string, stationId: string) =>
+      `/api/shops/${shopId}/kitchen?stationId=${encodeURIComponent(stationId)}`,
+    /** `{ done: bool }`: đánh dấu xong / hoàn tác (30 phút); không cần `version`. */
+    lineDone: (id: string, lineId: string) => `/api/orders/${id}/lines/${lineId}/done`,
+    /** `{ stationId }`: xong mọi món chờ của đơn ở trạm. */
+    orderDone: (id: string) => `/api/orders/${id}/done`,
+  },
   platform: {
     login: '/api/platform/auth/login',
     me: '/api/platform/auth/me',

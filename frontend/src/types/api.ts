@@ -444,3 +444,42 @@ export type CashShift = {
   deliveryAppIn: number | null;
   deliveryAppRefund: number | null;
 };
+
+// ----------------------------------------------------------------------
+// Màn Bếp / Bar (docs/plans/orders.md, T4).
+
+/** Món ở màn bếp (bản chụp lúc gọi). */
+export type KitchenLine = {
+  id: string;
+  orderId: string;
+  itemName: string;
+  variantName: string;
+  options: OrderLineOption[];
+  quantity: number;
+  note: string | null;
+  sentAt: string | null;
+  doneAt: string | null;
+};
+
+/** Đơn ở màn bếp, chỉ kèm món của trạm đang xem. */
+export type KitchenOrder = {
+  id: string;
+  code: string;
+  number: number;
+  type: OrderType;
+  tableName: string | null;
+  areaName: string | null;
+  channel: DeliveryChannel | null;
+  channelRef: string | null;
+  customerNote: string | null;
+  lines: KitchenLine[];
+};
+
+export type KitchenBoard = {
+  /** Giờ server lúc trả, để tính thời gian chờ không lệch theo đồng hồ của máy. */
+  now: string;
+  /** Món chờ (`sent`) theo đơn; đơn chờ lâu nhất trước. */
+  pending: KitchenOrder[];
+  /** Món xong trong 30 phút gần nhất (hoàn tác được); đơn xong gần nhất trước. */
+  done: KitchenOrder[];
+};

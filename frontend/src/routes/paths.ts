@@ -26,6 +26,7 @@ export const paths = {
     pos: `${ROOTS.DASHBOARD}/pos`,
     shopMenu: `${ROOTS.DASHBOARD}/shop-menu`,
     tables: `${ROOTS.DASHBOARD}/tables`,
+    kitchen: `${ROOTS.DASHBOARD}/kitchen`,
   },
   // Trang quản trị nền tảng
   platform: {

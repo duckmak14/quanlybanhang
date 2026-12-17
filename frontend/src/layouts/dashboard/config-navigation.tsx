@@ -54,6 +54,11 @@ export function useNavData() {
             path: paths.dashboard.tables,
             icon: icon('solar:widget-bold-duotone'),
           },
+          {
+            title: 'Bếp / Bar',
+            path: paths.dashboard.kitchen,
+            icon: icon('solar:chef-hat-bold-duotone'),
+          },
         ],
       },
       // Chỉ Chủ quán quản lý tài khoản, quán, nhật ký (backend cũng chặn API).

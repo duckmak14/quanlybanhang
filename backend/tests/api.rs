@@ -2518,3 +2518,277 @@ async fn payments_are_isolated() {
     assert!(denied.is_err());
     tx.rollback().await.unwrap();
 }
+
+// ----------------------------------------------------------------------
+// Màn Bếp / Bar (docs/plans/orders.md, việc T4).
+
+async fn kitchen(ctx: &Ctx, token: &str, shop: &str, station: &str) -> (StatusCode, Value) {
+    shop_get(ctx, token, shop, &format!("kitchen?stationId={station}")).await
+}
+
+/// Mã các đơn trong `pending` / `done` kèm tên món, theo thứ tự trả về.
+fn kitchen_items(body: &Value, key: &str) -> Vec<(String, Vec<String>)> {
+    body[key]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| {
+            let names = o["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["itemName"].as_str().unwrap().to_owned())
+                .collect();
+            (o["code"].as_str().unwrap().to_owned(), names)
+        })
+        .collect()
+}
+
+async fn line_done(ctx: &Ctx, token: &str, order: &Value, line_id: &str, done: bool) -> (StatusCode, Value) {
+    order_action(
+        ctx,
+        token,
+        order,
+        &format!("lines/{line_id}/done"),
+        json!({ "done": done }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn kitchen_by_station_and_undo() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let owner = a.owner_token.as_str();
+    let staff = user_token(&ctx, &a, "nv1", "Staff", vec![&shop]).await;
+    // Danh mục "Đồ ăn" ở trạm khác với "Trà sữa".
+    let (_, stations) = call(&ctx.app, Method::GET, "/api/stations", Some(owner), None).await;
+    let other_station = stations
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_owned())
+        .find(|id| *id != menu.station)
+        .unwrap();
+    let (status, cat) = call(
+        &ctx.app,
+        Method::POST,
+        "/api/menu/categories",
+        Some(owner),
+        Some(json!({ "name": "Đồ ăn", "stationId": other_station })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cat}");
+    let (status, food) = call(
+        &ctx.app,
+        Method::POST,
+        "/api/menu/items",
+        Some(owner),
+        Some(json!({ "categoryId": cat["id"], "name": "Bánh mì", "variants": [{ "name": "Thường", "price": 20000 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{food}");
+    let tea = json!({ "itemId": menu.item, "variantId": menu.m, "optionIds": [menu.sugar], "note": "ít đá" });
+    let bread = json!({ "itemId": food["id"], "variantId": food["variants"][0]["id"] });
+
+    // Đơn 1: trà + bánh, đã gửi. Đơn 2: trà chưa gửi. Đơn 3: trà đã gửi rồi huỷ đơn. Đơn 4: trà đã gửi rồi huỷ món.
+    // Đơn 5: mang đi trả tiền trước (tự gửi bếp) → đơn `paid` vẫn hiện.
+    let new_order = |lines: Value| open_order(&ctx, owner, &shop, json!({ "type": "takeaway", "lines": lines }));
+    let (_, o1) = new_order(json!([tea, bread])).await;
+    let (status, o1) = order_action(&ctx, owner, &o1, "send", json!({ "version": o1["version"] })).await;
+    assert_eq!(status, StatusCode::OK, "{o1}");
+    let (_, o2) = new_order(json!([tea])).await;
+    let (_, o3) = new_order(json!([tea])).await;
+    let (_, o3) = order_action(&ctx, owner, &o3, "send", json!({ "version": o3["version"] })).await;
+    let (status, _) = order_action(
+        &ctx,
+        owner,
+        &o3,
+        "cancel",
+        json!({ "version": o3["version"], "reason": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, o4) = new_order(json!([tea])).await;
+    let (_, o4) = order_action(&ctx, owner, &o4, "send", json!({ "version": o4["version"] })).await;
+    let void_path = format!("lines/{}/void", o4["lines"][0]["id"].as_str().unwrap());
+    let (status, _) = order_action(
+        &ctx,
+        owner,
+        &o4,
+        &void_path,
+        json!({ "version": o4["version"], "reason": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, o5) = new_order(json!([tea])).await;
+    let (status, o5) = order_action(
+        &ctx,
+        owner,
+        &o5,
+        "pay",
+        json!({ "version": o5["version"], "payments": [{ "method": "transfer", "amount": o5["total"] }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{o5}");
+    assert_eq!(o5["status"], "paid");
+
+    // Thiếu trạm → 400. Trạm "Trà sữa": đơn 1 và 5, chỉ món của trạm, đơn gửi sớm trước.
+    let (status, _) = shop_get(&ctx, &staff, &shop, "kitchen").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, board) = kitchen(&ctx, &staff, &shop, &menu.station).await;
+    assert_eq!(status, StatusCode::OK, "{board}");
+    let code = |o: &Value| o["code"].as_str().unwrap().to_owned();
+    let tea_name = "Trà sữa".to_owned();
+    assert_eq!(
+        kitchen_items(&board, "pending"),
+        [(code(&o1), vec![tea_name.clone()]), (code(&o5), vec![tea_name.clone()])]
+    );
+    assert!(kitchen_items(&board, "done").is_empty());
+    let first = &board["pending"][0];
+    assert_eq!(first["type"], "takeaway");
+    assert_eq!(first["lines"][0]["note"], "ít đá");
+    assert_eq!(first["lines"][0]["variantName"], "M");
+    assert_eq!(first["lines"][0]["options"][0]["optionName"], "100%");
+    assert!(first["lines"][0]["sentAt"].is_string());
+    assert!(board["now"].is_string());
+    let (_, board_food) = kitchen(&ctx, &staff, &shop, &other_station).await;
+    assert_eq!(
+        kitchen_items(&board_food, "pending"),
+        [(code(&o1), vec!["Bánh mì".to_owned()])]
+    );
+
+    // Món chưa gửi / đơn đã huỷ / món đã huỷ: 409.
+    for (order, line) in [(&o2, &o2["lines"][0]), (&o3, &o3["lines"][0]), (&o4, &o4["lines"][0])] {
+        let (status, body) = line_done(&ctx, &staff, order, line["id"].as_str().unwrap(), true).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+
+    // Nhân viên đánh dấu xong, không cần / không đổi `version` của đơn.
+    let tea_line = board["pending"][0]["lines"][0]["id"].as_str().unwrap().to_owned();
+    let (status, _) = line_done(&ctx, &staff, &o1, &tea_line, true).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = line_done(&ctx, &staff, &o1, &tea_line, true).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let order_path = format!("/api/orders/{}", o1["id"].as_str().unwrap());
+    let (_, fresh) = call(&ctx.app, Method::GET, &order_path, Some(owner), None).await;
+    assert_eq!(fresh["version"], o1["version"]);
+    let done_line = fresh["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["id"] == tea_line.as_str())
+        .unwrap();
+    assert_eq!(done_line["status"], "done");
+    assert!(done_line["doneAt"].is_string());
+    let (_, board) = kitchen(&ctx, &staff, &shop, &menu.station).await;
+    assert_eq!(kitchen_items(&board, "pending"), [(code(&o5), vec![tea_name.clone()])]);
+    assert_eq!(kitchen_items(&board, "done"), [(code(&o1), vec![tea_name.clone()])]);
+    assert!(board["done"][0]["lines"][0]["doneAt"].is_string());
+
+    // Hoàn tác trong 30 phút: về `sent`; hoàn tác món chưa xong → 409.
+    let (status, _) = line_done(&ctx, &staff, &o1, &tea_line, false).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = line_done(&ctx, &staff, &o1, &tea_line, false).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, board) = kitchen(&ctx, &staff, &shop, &menu.station).await;
+    assert_eq!(kitchen_items(&board, "pending").len(), 2);
+    assert!(kitchen_items(&board, "done").is_empty());
+
+    // Xong quá 30 phút: không còn ở "Vừa xong", hoàn tác → 409.
+    let (status, _) = line_done(&ctx, &staff, &o1, &tea_line, true).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    sqlx::query("UPDATE order_lines SET done_at = now() - interval '31 minutes' WHERE id = $1")
+        .bind(tea_line.parse::<Uuid>().unwrap())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (status, body) = line_done(&ctx, &staff, &o1, &tea_line, false).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (_, board) = kitchen(&ctx, &staff, &shop, &menu.station).await;
+    assert!(kitchen_items(&board, "done").is_empty());
+
+    // Xong cả đơn theo trạm: chỉ món của trạm đó; lần hai → 409; đơn đã huỷ → 409.
+    let (status, body) = order_action(&ctx, &staff, &o1, "done", json!({ "stationId": other_station })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["done"], 1);
+    let (status, _) = order_action(&ctx, &staff, &o1, "done", json!({ "stationId": other_station })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = order_action(&ctx, &staff, &o3, "done", json!({ "stationId": menu.station })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, board_food) = kitchen(&ctx, &staff, &shop, &other_station).await;
+    assert!(kitchen_items(&board_food, "pending").is_empty());
+    assert_eq!(
+        kitchen_items(&board_food, "done"),
+        [(code(&o1), vec!["Bánh mì".to_owned()])]
+    );
+}
+
+#[tokio::test]
+async fn kitchen_is_isolated() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let b = new_tenant(&ctx).await;
+    let shop_a = first_shop(&ctx, &a).await;
+    let shop_b = first_shop(&ctx, &b).await;
+    let menu_a = seed_order_menu(&ctx, &a).await;
+    let menu_b = seed_order_menu(&ctx, &b).await;
+    let (_, order) = open_order(
+        &ctx,
+        &a.owner_token,
+        &shop_a,
+        json!({ "type": "takeaway",
+                "lines": [{ "itemId": menu_a.item, "variantId": menu_a.m, "optionIds": [menu_a.sugar] }] }),
+    )
+    .await;
+    let (status, order) = order_action(&ctx, &a.owner_token, &order, "send", json!({ "version": 1 })).await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    let line = order["lines"][0]["id"].as_str().unwrap().to_owned();
+
+    // Nhân viên chỉ được gán quán 2 của A: không thấy / không sửa món ở quán 1 (404 như không tồn tại).
+    let (status, shop2) = call(
+        &ctx.app,
+        Method::POST,
+        "/api/shops",
+        Some(&a.owner_token),
+        Some(json!({ "name": "Quán 2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let other_staff = user_token(&ctx, &a, "nv2", "Staff", vec![shop2["id"].as_str().unwrap()]).await;
+    let (status, _) = kitchen(&ctx, &other_staff, &shop_a, &menu_a.station).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = line_done(&ctx, &other_staff, &order, &line, true).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = order_action(
+        &ctx,
+        &other_staff,
+        &order,
+        "done",
+        json!({ "stationId": menu_a.station }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Cửa hàng B: quán, đơn, món, trạm của A như không tồn tại.
+    let bt = b.owner_token.as_str();
+    let (status, _) = kitchen(&ctx, bt, &shop_a, &menu_a.station).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = kitchen(&ctx, bt, &shop_b, &menu_a.station).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = line_done(&ctx, bt, &order, &line, true).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = order_action(&ctx, bt, &order, "done", json!({ "stationId": menu_b.station })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, board) = kitchen(&ctx, bt, &shop_b, &menu_b.station).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(kitchen_items(&board, "pending").is_empty());
+
+    // Món của A vẫn chờ.
+    let (_, board) = kitchen(&ctx, &a.owner_token, &shop_a, &menu_a.station).await;
+    assert_eq!(board["pending"][0]["lines"][0]["id"], line.as_str());
+}

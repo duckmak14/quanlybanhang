@@ -1,5 +1,6 @@
 mod audit_log;
 mod auth;
+mod kitchen;
 mod menu;
 mod orders;
 mod payments;
@@ -78,6 +79,10 @@ fn api() -> Router<AppState> {
         .route("/orders/{id}/pay", post(payments::pay))
         .route("/orders/{id}/void", post(payments::void_order))
         .route("/orders/{id}/prints", post(payments::print_receipt))
+        // Màn Bếp / Bar.
+        .route("/shops/{id}/kitchen", get(kitchen::list))
+        .route("/orders/{id}/done", post(kitchen::set_order_done))
+        .route("/orders/{id}/lines/{line_id}/done", post(kitchen::set_line_done))
         .route("/audit-log", get(audit_log::list))
         // Nền tảng.
         .route("/platform/auth/login", post(platform::login))

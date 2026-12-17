@@ -26,6 +26,7 @@ import type {
   MenuCategory,
   PaymentInput,
   ReceiptPrint,
+  KitchenBoard,
   DeliveryChannel,
   WithTemporaryPassword,
 } from 'src/types/api';
@@ -480,4 +481,28 @@ export async function openShift(shopId: string, openingCash: number) {
 export async function closeShift(shopId: string, countedCash: number, note?: string) {
   const res = await axios.post<CashShift>(endpoints.shifts.close(shopId), { countedCash, note });
   return res.data;
+}
+
+// ----------------------------------------------------------------------
+// Màn Bếp / Bar (T4). Đánh dấu xong không cần / không đổi `version` của đơn (bếp không tranh với thu ngân).
+
+/** Món chờ + vừa xong của trạm ở quán, tự tải lại mỗi `refreshMs`. */
+export function useKitchen(shopId: string | null, stationId: string | null, refreshMs = 4000) {
+  const { data, error, isLoading, mutate } = useSWR<KitchenBoard>(
+    shopId && stationId ? endpoints.kitchen.board(shopId, stationId) : null,
+    fetcher,
+    { refreshInterval: refreshMs }
+  );
+  return { board: data ?? null, error, isLoading, mutate };
+}
+
+/** `done: true`: món đã gửi → xong. `false`: hoàn tác (chỉ trong 30 phút sau khi xong). */
+export async function setKitchenLineDone(orderId: string, lineId: string, done: boolean) {
+  await axios.post(endpoints.kitchen.lineDone(orderId, lineId), { done });
+}
+
+/** Xong mọi món chờ của đơn ở trạm; trả số món vừa xong. */
+export async function setKitchenOrderDone(orderId: string, stationId: string) {
+  const res = await axios.post<{ done: number }>(endpoints.kitchen.orderDone(orderId), { stationId });
+  return res.data.done;
 }

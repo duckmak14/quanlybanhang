@@ -108,6 +108,24 @@ Chi tiết T3 đã làm (migration `20261221000000_payments.sql`, `routes/paymen
   khoản. `GET …/shifts` lọc theo ngày làm việc lúc mở ca, cùng giới hạn.
 - Nhật ký: `shift.open`, `shift.close` (kèm tính / đếm / chênh lệch), `order.void`, `order.reprint`. Không ghi thanh toán.
 
+Chi tiết T4 đã làm (`routes/kitchen.rs`, `sections/kitchen/`, không migration), các điểm tự chốt:
+- `GET /api/shops/{id}/kitchen?stationId=` (thiếu → 400, trạm không thuộc cửa hàng → 404) trả `{ now, pending, done }`:
+  `pending` = món `sent` của đơn `open` / `paid` theo đơn (đơn có món gửi sớm nhất trước); `done` = món xong trong 30 phút,
+  đơn xong gần nhất trước. Mỗi đơn: `code`, `number`, `type`, `tableName`, `areaName`, `channel`, `channelRef`,
+  `customerNote` và chỉ món của trạm đó. `now` là giờ server: máy bếp tính thời gian chờ theo đó, không theo đồng hồ máy.
+- `POST /api/orders/{id}/lines/{lineId}/done` `{ done }` → 204. Sai trạng thái / quá 30 phút / đơn đã huỷ → 409.
+  Thêm **xong cả đơn**: `POST /api/orders/{id}/done` `{ stationId }` → `{ done: số món }`, không còn món chờ → 409.
+  Hoàn tác chỉ từng món.
+- **Không tăng `version`**: trạng thái món không đổi tiền hay việc sửa đơn. Nếu tăng, thu ngân sẽ bị 409 mỗi lần bếp báo
+  xong. Màn Bán hàng tự tải lại 4 giây nên vẫn thấy món xong. Khoá đơn `FOR SHARE` để chờ thao tác đang khoá đơn (huỷ
+  món, trả tiền, huỷ đơn); các máy bếp không chặn nhau. Không ghi nhật ký (như thêm món).
+- Không thêm index: món chờ dùng `ix_order_lines_station_sent` có sẵn. "Vừa xong" chưa có index theo `done_at`, nên chỉ
+  đọc đơn mở và đơn đã trả trong hai ngày làm việc gần nhất. Khi dữ liệu lớn, cần migration index
+  `(station_id, done_at) WHERE status = 'done'` (cần chủ dự án duyệt).
+- Giao diện: chọn quán (dùng chung lựa chọn với các màn khác) và trạm (`localStorage` `kitchenStationId`); hai tab
+  "Chờ làm" / "Vừa xong". Chạm vào món là báo xong, không hỏi lại, vì hoàn tác được. Nút "Xong cả đơn" chỉ hiện khi
+  đơn có từ 2 món. Viền thẻ và số phút đổi màu đỏ khi chờ từ 10 phút.
+
 ### 2.2 Bảng mới
 | Bảng | Việc | Cột chính / ràng buộc |
 |---|---|---|
@@ -126,7 +144,7 @@ giảm dòng; đơn = Σ dòng chưa huỷ − giảm cả đơn. Giảm % làm 
 | T1 | `PATCH /api/shops/{id}` (thêm các trường mục 2.1), `GET/POST/PUT /api/stations[/{id}]`, `PATCH /api/tenant` (`dayStartHour`, Chủ quán), danh mục nhận `stationId` |
 | T2 | `GET /api/shops/{id}/orders?status=open`, `POST /api/shops/{id}/orders`, `GET /api/orders/{id}`, `POST /api/orders/{id}/lines`, `PATCH`/`DELETE /api/orders/{id}/lines/{lineId}` (chỉ món `new`), `POST /api/orders/{id}/send`, `POST /api/orders/{id}/lines/{lineId}/void`, `POST /api/orders/{id}/discount`, `POST /api/orders/{id}/move`, `POST /api/orders/{id}/cancel`. Mọi thao tác sửa gửi `version` |
 | T3 | `GET /api/shops/{id}/shift`, `POST /api/shops/{id}/shift/open`, `POST /api/shops/{id}/shift/close`, `GET /api/shops/{id}/shifts` (Quản lý+), `POST /api/orders/{id}/pay`, `POST /api/orders/{id}/void` (huỷ hoá đơn), `POST /api/orders/{id}/prints`, `GET /api/shops/{id}/orders/history` |
-| T4 | `GET /api/shops/{id}/kitchen?stationId=`, `POST /api/orders/{id}/lines/{lineId}/done` (`{ done: bool }`) |
+| T4 | `GET /api/shops/{id}/kitchen?stationId=`, `POST /api/orders/{id}/lines/{lineId}/done` (`{ done: bool }`), `POST /api/orders/{id}/done` (`{ stationId }`, xong cả đơn) |
 
 `shopId` trong đường dẫn chỉ chọn quán trong cửa hàng của phiên (`require_shop`); `tenant_id` chỉ từ JWT.
 
