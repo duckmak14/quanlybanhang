@@ -1,0 +1,107 @@
+# Plan: Giai đoạn 2a — Gọi món + thanh toán
+
+Trạng thái: **đã duyệt** (quyết định Q1–Q34 qua phiên hỏi đáp, ngày 2026-12-18; dùng mặc định mọi câu).
+Thuộc lộ trình [`fnb.md`](fnb.md). Nền: [`menu.md`](menu.md) (Giai đoạn 1). Nhánh gốc: `feat/orders` (tách từ `feat/menu`).
+Mọi bảng mới theo bất biến ở [`../../CLAUDE.md`](../../CLAUDE.md) mục 3 (RLS, khoá ngoại cặp `(tenant_id, …)`, test cách ly).
+
+Việc được chia thành các việc con **T1–T6** (mục 6), mỗi việc một phiên làm việc và một nhánh riêng.
+
+## 1. Quyết định đã chốt
+| # | Chủ đề | Quyết định |
+|---|---|---|
+| Q1 | Phạm vi | Chia **2a** (tài liệu này) và **2b**: gộp / tách bàn, tách hoá đơn, trả một phần món |
+| Q2 | Thiết bị | Thu ngân tại quầy + chạy bàn gọi bằng điện thoại, cùng một web app |
+| Q3 | Báo bếp | **Màn Bếp / Bar** trên web (tablet ở quầy pha chế); in phiếu bếp là tuỳ chọn |
+| Q4 | Đồng bộ | Tự tải lại 3–5 giây + **số phiên bản đơn** (`version`): sửa trên bản cũ → 409, tải lại. Chưa WebSocket |
+| Q5 | Mất mạng | Cần mạng; mất mạng báo rõ, giữ đơn đang nhập trên màn hình để gửi lại |
+| Q6 | Chuyển khoản | VietQR theo tài khoản quán, nội dung = mã đơn; thu ngân tự xác nhận. Webhook ngân hàng để sau |
+| Q7 | Nhiều cách trả | Một đơn nhiều khoản thanh toán; tiền mặt nhập tiền khách đưa, tự tính tiền thối; không làm tròn |
+| Q8 | Quyền duyệt | Giảm giá, huỷ món đã gửi: tài khoản **Quản lý trở lên** đang đăng nhập. Chưa có PIN |
+| Q9 | Sau thanh toán | Đơn đã trả bị khoá; Quản lý+ **huỷ cả hoá đơn** trong ngày làm việc, bắt buộc lý do |
+| Q10 | Mã đơn | `<mã quán>-<yyyymmdd>-<số 4 chữ số>`, ví dụ `Q1-20261218-0042`; tại quầy in thêm `#42` |
+| Q11–Q14 | Triển khai | Giữ code multi-tenant; mặc định chung một hệ thống; gói riêng = app + DB riêng dựng bằng script |
+| Q15 | Trạm | Trạm theo cửa hàng (mặc định **Bếp**, **Bar**), gán cho **danh mục** |
+| Q16 | Trạng thái món | `new` (chưa gửi) → `sent` (đã gửi) → `done` (xong); `void` (đã huỷ, có lý do) |
+| Q17 | Món hết | Món hết hôm nay / bị tắt / ngừng: không gọi được, server kiểm lại |
+| Q18 | Giá | **Server tính giá** từ thực đơn và lưu bản chụp; bỏ qua mọi giá client gửi |
+| Q19 | Ghi chú | Ghi chú tự do mỗi dòng, ≤ 100 ký tự |
+| Q20 | Ca thu ngân | Một ca mở mỗi quán; phải có ca mới thu tiền mặt; chốt ca ghi chênh lệch, không chặn |
+| Q21 | Giao hàng | Ghi kênh (`grab`, `shopeefood`, `be`, `other`) + mã đơn của kênh; giá theo thực đơn |
+| Q22 | Bàn | Tối đa **một đơn mở mỗi bàn**; chuyển bàn chỉ sang bàn trống |
+| Q23 | Ngày làm việc | Mốc đổi ngày theo cửa hàng, **mặc định 4:00**; áp cho mã đơn, "hết hôm nay", huỷ hoá đơn trong ngày |
+| Q24 | Cấp số | Cấp lúc **tạo đơn**; đơn huỷ giữ số (dãy số có thể nhảy, không trùng) |
+| Q25 | Huỷ | Món `new`: ai cũng xoá. Món `sent` / `done` (kể cả giảm số lượng): Quản lý+, lý do. Huỷ đơn chưa trả: chưa có món đã gửi → ai cũng huỷ; ngược lại Quản lý+, lý do |
+| Q26 | Giảm giá | % hoặc số tiền, theo dòng hoặc cả đơn (tối đa một giảm cả đơn); Quản lý+, bắt buộc lý do |
+| Q27 | Trả khi còn món chưa gửi | Tại bàn: chặn, nhắc gửi / xoá. Tại quầy: trả xong tự gửi bếp |
+| Q28 | Màn Bếp / Bar | Theo trạm; món `sent` gom theo đơn / bàn; đổi màu khi chờ > 10 phút; "vừa xong" 30 phút để hoàn tác |
+| Q29 | In | Hộp thoại in trình duyệt, khổ 58 / 80 mm lưu theo máy; phiếu tạm tính + hoá đơn (kèm VietQR nếu còn nợ); in lại ghi "IN LẠI" + nhật ký; in im lặng: Chrome `--kiosk-printing` |
+| Q30 | Cấu hình quán | Mã quán ngắn, SĐT, lời chào cuối hoá đơn, tài khoản nhận tiền, chế độ phục vụ (tại bàn / tại quầy / cả hai) |
+| Q31 | Khách | Một ô "tên / SĐT khách" tự do, tuỳ chọn; chưa có danh bạ khách |
+| Q32 | Xem đơn | Đơn đang mở: mọi người ở quán. Lịch sử hoá đơn: Quản lý+; Nhân viên chỉ thấy hoá đơn của ca đang mở |
+| Q33 | App giao hàng | Phương thức thứ ba `delivery_app`, không tính vào tiền mặt ca; báo cáo theo kênh để đối soát |
+| Q34 | Hoàn tiền | Huỷ hoá đơn → khoản hoàn theo đúng phương thức đã trả. Tiền mặt trừ vào ca đang mở; chuyển khoản / app chỉ ghi nhận, quán tự trả ngoài hệ thống |
+
+**Để sau (không làm ở 2a):** gộp / tách bàn, tách hoá đơn, trả một phần món (2b); PIN Quản lý; WebSocket; webhook ngân hàng;
+giá theo kênh / theo quán; khuyến mãi tự động; danh bạ khách; gán trạm cho từng món; trừ kho (Giai đoạn 3).
+
+## 2. Dữ liệu
+### 2.1 Thay đổi bảng có sẵn (T1)
+- `tenants.day_start_hour SMALLINT NOT NULL DEFAULT 4` (0–12). Hàm SQL `business_date(ts timestamptz) RETURNS date`
+  = `((ts AT TIME ZONE timezone) - day_start_hour giờ)::date` của tenant `app_tenant_id()`. `menu.rs` đổi `TODAY_SQL` sang
+  `business_date(now())`.
+- `shops`: `code` (1–6 ký tự `A-Z0-9`, duy nhất trong cửa hàng; quán có sẵn đặt `Q1`, `Q2`… theo thứ tự tạo), `phone`,
+  `receipt_footer`, `bank_bin` (mã BIN VietQR), `bank_account_no`, `bank_account_name`,
+  `service_mode` (`table` | `counter` | `both`, mặc định `both`).
+- Bảng mới `stations` (trạm: tên, thứ tự, đang dùng); migration tạo "Bếp" và "Bar" cho mọi cửa hàng có sẵn, tạo cửa hàng mới
+  cũng tạo hai trạm này. `menu_categories.station_id NOT NULL` (danh mục có sẵn gán "Bar").
+- `dining_tables`: thêm `UNIQUE (tenant_id, shop_id, id)` để đơn trỏ bàn cùng quán.
+
+### 2.2 Bảng mới
+| Bảng | Việc | Cột chính / ràng buộc |
+|---|---|---|
+| `order_counters` | T2 | `(shop_id, business_date)` khoá chính, `last_no`; cấp số bằng `INSERT … ON CONFLICT DO UPDATE … RETURNING` |
+| `orders` | T2 | `shop_id`, `business_date`, `number`, `code`, `type` (`dine_in`/`takeaway`/`delivery`), `table_id`, `channel`, `channel_ref`, `customer_note`, `status` (`open`/`paid`/`cancelled`/`voided`), `version`, `subtotal`, `discount_kind`/`discount_value`/`discount_amount`/`discount_reason`, `total`, `cancel_reason`, `opened_by`, `closed_by`, `paid_at`. Duy nhất `(shop_id, business_date, number)`; **một đơn mở mỗi bàn**: `UNIQUE (table_id) WHERE status = 'open'` |
+| `order_lines` | T2 | `order_id`, `item_id`, `variant_id`, `station_id`, bản chụp `item_name`, `variant_name`, `options` (jsonb: nhóm, tuỳ chọn, tiền cộng), `unit_price`, `quantity` (1–99), `note`, giảm giá dòng (`discount_kind`/`value`/`amount`/`reason`), `line_total`, `status`, `sent_at`, `done_at`, `void_reason`, `voided_by`, `created_by` |
+| `cash_shifts` | T3 | `shop_id`, `opened_by`/`opened_at`/`opening_cash`, `closed_by`/`closed_at`/`counted_cash`/`expected_cash`/`difference`/`note`; **một ca mở mỗi quán**: `UNIQUE (shop_id) WHERE closed_at IS NULL` |
+| `payments` | T3 | `order_id`, `shift_id` (bắt buộc với tiền mặt), `kind` (`payment`/`refund`), `method` (`cash`/`transfer`/`delivery_app`), `amount` (> 0), `received`, `change`, `created_by` |
+
+Tiền: `BIGINT` đồng. Tính tiền là **hàm thuần có unit test** (Rust): đơn giá = size + Σ tuỳ chọn; dòng = đơn giá × số lượng −
+giảm dòng; đơn = Σ dòng chưa huỷ − giảm cả đơn. Giảm % làm tròn về đồng (nửa lên), không bao giờ âm.
+
+## 3. API (tóm tắt; chi tiết do từng việc chốt, giữ đúng các quyết định trên)
+| Việc | Đường dẫn |
+|---|---|
+| T1 | `PATCH /api/shops/{id}` (thêm các trường mục 2.1), `GET/POST/PUT /api/stations[/{id}]`, `PATCH /api/tenant` (`dayStartHour`, Chủ quán), danh mục nhận `stationId` |
+| T2 | `GET /api/shops/{id}/orders?status=open`, `POST /api/shops/{id}/orders`, `GET /api/orders/{id}`, `POST /api/orders/{id}/lines`, `PATCH`/`DELETE /api/orders/{id}/lines/{lineId}` (chỉ món `new`), `POST /api/orders/{id}/send`, `POST /api/orders/{id}/lines/{lineId}/void`, `POST /api/orders/{id}/discount`, `POST /api/orders/{id}/move`, `POST /api/orders/{id}/cancel`. Mọi thao tác sửa gửi `version` |
+| T3 | `GET /api/shops/{id}/shift`, `POST /api/shops/{id}/shift/open`, `POST /api/shops/{id}/shift/close`, `GET /api/shops/{id}/shifts` (Quản lý+), `POST /api/orders/{id}/pay`, `POST /api/orders/{id}/void` (huỷ hoá đơn), `POST /api/orders/{id}/prints`, `GET /api/shops/{id}/orders/history` |
+| T4 | `GET /api/shops/{id}/kitchen?stationId=`, `POST /api/orders/{id}/lines/{lineId}/done` (`{ done: bool }`) |
+
+`shopId` trong đường dẫn chỉ chọn quán trong cửa hàng của phiên (`require_shop`); `tenant_id` chỉ từ JWT.
+
+## 4. Giao diện
+| Màn | Việc | Nội dung |
+|---|---|---|
+| Quán / chi nhánh, Thực đơn › Danh mục | T1 | Trường cấu hình quán (Q30), trạm, mốc đổi ngày; chọn trạm cho danh mục |
+| **Bán hàng** `/dashboard/pos` | T5 | Sơ đồ bàn (trống / có khách) + tab Mang đi / Giao hàng; màn đơn: lưới món theo danh mục, dialog chọn size / tuỳ chọn / số lượng / ghi chú, danh sách món với trạng thái, gửi bếp, huỷ, giảm giá, chuyển bàn, huỷ đơn. Chạy tốt trên điện thoại |
+| **Bếp / Bar** `/dashboard/kitchen` | T4 | Chọn trạm, món chờ theo đơn / bàn, đổi màu > 10 phút, bấm xong, hoàn tác 30 phút |
+| Thanh toán, **Ca thu ngân** `/dashboard/shift`, **Hoá đơn** `/dashboard/orders`, in | T6 | Dialog thanh toán nhiều khoản, tiền thối, VietQR; mở / chốt ca; lịch sử hoá đơn, huỷ hoá đơn; mẫu in 58 / 80 mm (tạm tính, hoá đơn, "IN LẠI") |
+
+## 5. Kiểm (mỗi việc)
+- Test tích hợp với `TEST_DATABASE_URL` thật (DB `qlbh_test` trên `172.16.66.98:5433`, chuỗi kết nối ở `backend/.env.local`,
+  không commit): cách ly cửa hàng cho mọi bảng mới; quyền Nhân viên / Quản lý / quán không được gán; `version` cũ → 409.
+- Unit test hàm tính tiền, cấp số, ngày làm việc; frontend `lint`, `tsc`, `vitest`, `build`; mở màn ở 1280 và 390 px.
+
+## 6. Việc con
+Mỗi việc một phiên, nhánh riêng tách từ nhánh của việc đứng trước. Hợp nhất các nhánh chỉ khi chủ dự án đồng ý.
+
+| Việc | Nội dung | Phụ thuộc | Nhánh gốc |
+|---|---|---|---|
+| **T1** Nền | Migration mục 2.1, `business_date`, cấu hình quán / trạm / mốc đổi ngày (API + giao diện), sửa "hết hôm nay" theo ngày làm việc | — | `feat/orders` |
+| **T2** Đơn hàng (backend) | Migration `order_counters`, `orders`, `order_lines`; hàm tính tiền; API đơn T2; lớp API frontend (kiểu, `endpoints`, hook) cho đơn | T1 | nhánh T1 |
+| **T3** Thanh toán + ca (backend) | Migration `cash_shifts`, `payments`; API T3; lớp API frontend cho thanh toán / ca / lịch sử | T2 | nhánh T2 |
+| **T5** Màn Bán hàng (frontend) | Màn `/dashboard/pos` dùng API của T2 | T2 | nhánh T2 (chạy song song T3) |
+| **T4** Bếp / Bar | API T4 + màn `/dashboard/kitchen` | T3 | nhánh T3 |
+| **T6** Thanh toán + ca + in (frontend) | Các màn mục 4 phần T6 | T3, T5 | cần gộp nhánh T3 / T4 và T5 trước |
+
+**Thêm thư viện** (T6, cần chủ dự án đồng ý khi tới lượt): tạo ảnh QR ngay trên máy (ví dụ gói `qrcode`) thay vì gọi
+dịch vụ ngoài, để không gửi số tài khoản / số tiền ra ngoài.
