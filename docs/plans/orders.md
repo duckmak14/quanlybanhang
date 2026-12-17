@@ -138,6 +138,21 @@ giảm dòng; đơn = Σ dòng chưa huỷ − giảm cả đơn. Giảm % làm 
 | **Bếp / Bar** `/dashboard/kitchen` | T4 | Chọn trạm, món chờ theo đơn / bàn, đổi màu > 10 phút, bấm xong, hoàn tác 30 phút |
 | Thanh toán, **Ca thu ngân** `/dashboard/shift`, **Hoá đơn** `/dashboard/orders`, in | T6 | Dialog thanh toán nhiều khoản, tiền thối, VietQR; mở / chốt ca; lịch sử hoá đơn, huỷ hoá đơn; mẫu in 58 / 80 mm (tạm tính, hoá đơn, "IN LẠI") |
 
+Chi tiết T5 đã làm (`sections/pos/`, chỉ frontend), các điểm giao diện tự chốt:
+- Bấm bàn trống / "Đơn … mới" chỉ mở **bản nháp**; đơn tạo trên server khi gọi món đầu tiên (`createOrder` kèm `lines`),
+  để không có đơn rỗng chiếm bàn. Bàn vừa có đơn ở máy khác (409) → báo, quay về sơ đồ bàn.
+- Tab: **Tại bàn** (ẩn khi `serviceMode = counter`), **Tại quầy** (đơn `dine_in` không bàn; ẩn khi `table`, trừ khi còn
+  đơn loại này mở), **Mang đi**, **Giao hàng**. Thẻ bàn / đơn hiện `#số`, số món chưa huỷ, tổng, số món chưa gửi.
+- Món một size, không có nhóm tuỳ chọn: bấm là thêm luôn (số lượng 1); sửa số lượng / ghi chú bằng cách bấm dòng món.
+  Món khác mở dialog. Nhóm chọn tối đa 1 chọn kiểu radio (bấm lại để bỏ nếu nhóm không bắt buộc); nhóm nhiều: không
+  cho chọn quá `maxSelect`. Sửa dòng chỉ gửi `variantId` / `optionIds` khi có đổi (tránh tính lại giá ngoài ý muốn).
+- Thực đơn quán tự tải lại mỗi 30 giây (có ETag); đơn mở / đơn đang xem 4 giây (hook T2).
+- Lỗi 409 → snackbar thông điệp server + tải lại đơn; lỗi mạng (không có phản hồi, 502–504) → snackbar, dialog giữ
+  nguyên lựa chọn. Mọi dialog chỉ đóng khi thao tác thành công.
+- Điện thoại (< `md`): hai tab Thực đơn / Đơn; màn rộng: hai cột. Đơn đang mở giữ trong state (không đổi URL).
+- Nhân viên: nút Giảm giá, Huỷ món đã gửi, Huỷ đơn đã có món gửi bị khoá (Q8, Q25), có gợi ý "Cần Quản lý".
+- Tên / SĐT khách chỉ nhập được **lúc tạo đơn** (API T2 chưa có đường sửa `customerNote`); sau đó chỉ hiển thị.
+
 ## 5. Kiểm (mỗi việc)
 - Test tích hợp với `TEST_DATABASE_URL` thật (DB `qlbh_test` trên `172.16.66.98:5433`, chuỗi kết nối ở `backend/.env.local`,
   không commit): cách ly cửa hàng cho mọi bảng mới; quyền Nhân viên / Quản lý / quán không được gán; `version` cũ → 409.

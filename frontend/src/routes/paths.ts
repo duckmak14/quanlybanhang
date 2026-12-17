@@ -23,6 +23,7 @@ export const paths = {
     shops: `${ROOTS.DASHBOARD}/shops`,
     audit: `${ROOTS.DASHBOARD}/audit`,
     menu: `${ROOTS.DASHBOARD}/menu`,
+    pos: `${ROOTS.DASHBOARD}/pos`,
     shopMenu: `${ROOTS.DASHBOARD}/shop-menu`,
     tables: `${ROOTS.DASHBOARD}/tables`,
   },
