@@ -12,6 +12,7 @@ import type {
   Station,
   UserRole,
   ShopItem,
+  ShopMenu,
   MenuItem,
   OrderType,
   UserAdmin,
@@ -279,6 +280,16 @@ export async function saveTable(shopId: string, id: string | null, input: TableI
 
 export async function reorderTables(shopId: string, kind: 'area' | 'table', ids: string[]) {
   await axios.post(endpoints.tables.reorder(shopId), { kind, ids });
+}
+
+/** Thực đơn đang bán của quán cho màn gọi món (kể cả món hết hôm nay, `soldOut`), tự tải lại mỗi 30 giây. */
+export function useShopMenu(shopId: string | null) {
+  const { data, isLoading, mutate } = useSWR<ShopMenu>(
+    shopId ? endpoints.menu.shopMenu(shopId) : null,
+    fetcher,
+    { refreshInterval: 30_000 }
+  );
+  return { categories: data?.categories ?? [], isLoading, mutate };
 }
 
 // ----------------------------------------------------------------------

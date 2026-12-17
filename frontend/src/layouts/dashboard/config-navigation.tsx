@@ -29,6 +29,11 @@ export function useNavData() {
       {
         subheader: 'Bán hàng',
         items: [
+          {
+            title: 'Bán hàng',
+            path: paths.dashboard.pos,
+            icon: icon('solar:cart-large-2-bold-duotone'),
+          },
           // Sửa thực đơn: Chủ quán; bật / tắt, báo hết món theo quán: mọi người (quyền chi tiết ở backend).
           ...(isOwner
             ? [
