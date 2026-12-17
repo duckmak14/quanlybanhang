@@ -1,6 +1,6 @@
 # Plan: Giai đoạn 1 — Thực đơn + bàn
 
-Trạng thái: **chờ duyệt**. Thuộc lộ trình [`fnb.md`](fnb.md) (đã duyệt). Nhánh `feat/menu` (tách từ `feat/auth-users`).
+Trạng thái: **đã duyệt** (mặc định mục 8), đang làm trên nhánh `feat/menu`. Thuộc lộ trình [`fnb.md`](fnb.md) (đã duyệt). Nhánh `feat/menu` (tách từ `feat/auth-users`).
 Mức **Lớn**: migration mới + quyền theo quán.
 
 ## 1. Kết quả khi xong
@@ -46,12 +46,14 @@ hoặc được gán quán đó; sai → 404 (không lộ quán tồn tại). M�
 |---|---|---|---|
 | GET | `/api/shops/{shopId}/menu` | mọi người ở quán | Cây danh mục → món (size, nhóm tuỳ chọn, `disabled`, `soldOut`); chỉ mục đang bán; có `ETag` để máy bán hàng tải lại nhẹ |
 | GET | `/api/menu` | Chủ quán | Toàn bộ thực đơn kể cả mục đã ngừng (màn quản lý) |
-| POST / PATCH | `/api/menu/categories[/{id}]` | Chủ quán | |
-| POST / PATCH | `/api/menu/items[/{id}]` | Chủ quán | Body kèm danh sách size (thêm / sửa / ngừng theo id) và `optionGroupIds` theo thứ tự |
-| POST / PATCH | `/api/menu/option-groups[/{id}]` | Chủ quán | Body kèm danh sách tuỳ chọn |
+| POST / PUT | `/api/menu/categories[/{id}]` | Chủ quán | PUT thay toàn bộ |
+| POST / PUT | `/api/menu/items[/{id}]` | Chủ quán | Body kèm danh sách size (thêm / sửa / ngừng theo id) và `optionGroupIds` theo thứ tự |
+| POST / PUT | `/api/menu/option-groups[/{id}]` | Chủ quán | Body kèm danh sách tuỳ chọn |
 | PATCH | `/api/shops/{shopId}/items/{itemId}` | Quản lý+ / mọi người (chỉ `soldOut`) | `{ disabled?, soldOut? }` |
 | GET | `/api/shops/{shopId}/tables` | mọi người ở quán | Khu vực + bàn |
-| POST / PATCH | `/api/shops/{shopId}/areas[/{id}]`, `/api/shops/{shopId}/tables[/{id}]` | Quản lý+ | |
+| POST / PUT | `/api/shops/{shopId}/areas[/{id}]`, `/api/shops/{shopId}/tables[/{id}]` | Quản lý+ | |
+| GET | `/api/shops/{shopId}/items` | mọi người ở quán | Món + trạng thái ở quán (màn Món theo quán) |
+| POST | `/api/shops/{shopId}/tables/reorder` | Quản lý+ | `{ kind: area \| table, ids[] }` |
 | POST | `/api/menu/reorder` | Chủ quán | `{ kind, ids[] }` đặt lại thứ tự hiển thị |
 
 `shopId` trong đường dẫn chỉ chọn quán **trong** cửa hàng của phiên; `tenant_id` vẫn chỉ lấy từ JWT (bất biến 2).

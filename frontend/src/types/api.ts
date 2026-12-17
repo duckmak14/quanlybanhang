@@ -126,3 +126,100 @@ export type TenantUser = {
   disabledAt: string | null;
   lastLoginAt: string | null;
 };
+
+// ----------------------------------------------------------------------
+// Thực đơn (GET /api/menu, Chủ quán): kể cả mục đã ngừng (`active = false`). Tiền: số nguyên đồng.
+
+export type MenuCategory = { id: string; name: string; sortOrder: number; active: boolean };
+
+export type MenuVariant = {
+  id: string;
+  name: string;
+  price: number;
+  sortOrder: number;
+  active: boolean;
+};
+
+export type MenuItem = {
+  id: string;
+  categoryId: string;
+  name: string;
+  description: string | null;
+  sortOrder: number;
+  active: boolean;
+  variants: MenuVariant[];
+  /** Nhóm tuỳ chọn áp cho món, theo thứ tự hiển thị. */
+  optionGroupIds: string[];
+};
+
+export type MenuOption = {
+  id: string;
+  name: string;
+  priceDelta: number;
+  isDefault: boolean;
+  sortOrder: number;
+  active: boolean;
+};
+
+export type OptionGroup = {
+  id: string;
+  name: string;
+  minSelect: number;
+  maxSelect: number;
+  sortOrder: number;
+  active: boolean;
+  options: MenuOption[];
+};
+
+export type Menu = { categories: MenuCategory[]; items: MenuItem[]; optionGroups: OptionGroup[] };
+
+/** Món ở một quán (GET /api/shops/{id}/items). */
+export type ShopItem = {
+  id: string;
+  name: string;
+  categoryId: string;
+  categoryName: string;
+  /** Quán không bán món này. */
+  disabled: boolean;
+  /** Hết món hôm nay (tự hết hiệu lực sang ngày mới). */
+  soldOut: boolean;
+};
+
+/** Thực đơn đang bán của quán (GET /api/shops/{id}/menu), cho màn gọi món. */
+export type ShopMenu = {
+  shopId: string;
+  categories: {
+    id: string;
+    name: string;
+    items: {
+      id: string;
+      name: string;
+      description: string | null;
+      soldOut: boolean;
+      variants: { id: string; name: string; price: number }[];
+      optionGroups: {
+        id: string;
+        name: string;
+        minSelect: number;
+        maxSelect: number;
+        options: { id: string; name: string; priceDelta: number; isDefault: boolean }[];
+      }[];
+    }[];
+  }[];
+};
+
+// ----------------------------------------------------------------------
+// Khu vực + bàn của quán (GET /api/shops/{id}/tables).
+
+export type Area = { id: string; name: string; sortOrder: number; active: boolean };
+
+export type DiningTable = {
+  id: string;
+  areaId: string | null;
+  name: string;
+  seats: number | null;
+  sortOrder: number;
+  active: boolean;
+};
+
+export type ShopTables = { areas: Area[]; tables: DiningTable[] };

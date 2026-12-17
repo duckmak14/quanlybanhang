@@ -15,6 +15,19 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   'tenant.create': 'Tạo cửa hàng',
   'tenant.update': 'Sửa cửa hàng',
   'platform.view_users': 'Hỗ trợ: xem danh sách tài khoản',
+  'menu_category.create': 'Tạo danh mục',
+  'menu_category.update': 'Sửa danh mục',
+  'menu_item.create': 'Tạo món',
+  'menu_item.update': 'Sửa món',
+  'option_group.create': 'Tạo nhóm tuỳ chọn',
+  'option_group.update': 'Sửa nhóm tuỳ chọn',
+  'menu.reorder': 'Sắp xếp thực đơn',
+  'shop_item.update': 'Bật / tắt / hết món ở quán',
+  'area.create': 'Tạo khu vực',
+  'area.update': 'Sửa khu vực',
+  'table.create': 'Tạo bàn',
+  'table.update': 'Sửa bàn',
+  'table.reorder': 'Sắp xếp bàn',
 };
 
 /** Nguồn khác `web`: ghi chú dưới tên người làm. */
@@ -26,6 +39,13 @@ export const AUDIT_TARGET_TYPES: Record<string, string> = {
   user: 'Tài khoản',
   shop: 'Quán',
   tenant: 'Cửa hàng',
+  menu_category: 'Danh mục',
+  menu_item: 'Món',
+  option_group: 'Nhóm tuỳ chọn',
+  menu: 'Thực đơn',
+  shop_item: 'Món ở quán',
+  area: 'Khu vực',
+  table: 'Bàn',
 };
 
 const LOGIN_FAILED_REASONS: Record<string, string> = {
@@ -51,6 +71,18 @@ const FIELD_LABELS: Record<string, string> = {
   expiresAt: 'Hạn dùng',
   plan: 'Gói',
   reason: 'Lý do',
+  active: 'Đang dùng',
+  categoryId: 'Danh mục',
+  description: 'Mô tả',
+  variants: 'Size · giá',
+  optionGroupIds: 'Nhóm tuỳ chọn',
+  options: 'Tuỳ chọn',
+  minSelect: 'Chọn tối thiểu',
+  maxSelect: 'Chọn tối đa',
+  disabled: 'Tắt ở quán',
+  soldOut: 'Hết hôm nay',
+  areaId: 'Khu vực',
+  seats: 'Số ghế',
 };
 
 export const auditActionLabel = (action: string) => AUDIT_ACTIONS[action] ?? action;

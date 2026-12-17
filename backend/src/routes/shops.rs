@@ -1,7 +1,7 @@
 //! Quán / chi nhánh của cửa hàng: GET /api/shops (quán được làm việc), POST /api/shops, PATCH /api/shops/{id}
 //! (Chủ quán). Chưa có xoá: dữ liệu kho / hoá đơn sau này trỏ tới quán.
 use crate::audit::{self, Entry};
-use crate::auth::CurrentUser;
+use crate::auth::{CurrentUser, MANAGER};
 use crate::db::{self, Tx};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
@@ -144,4 +144,38 @@ pub async fn update(
     audit::record(&mut tx, &entry).await?;
     tx.commit().await?;
     Ok(Json(shop))
+}
+
+/// Mức quyền cần với một quán.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ShopAccess {
+    /// Chủ quán, hoặc được gán quán (Quản lý / Nhân viên).
+    Work,
+    /// Chủ quán, hoặc Quản lý được gán quán.
+    Manage,
+}
+
+/// Kiểm quán thuộc cửa hàng của phiên (RLS) và người dùng có quyền ở quán đó. Trả tên quán.
+/// Không được gán quán → 404 như quán không tồn tại; được gán nhưng thiếu vai trò → 403.
+pub async fn require_shop(tx: &mut Tx, current: &CurrentUser, shop_id: Uuid, access: ShopAccess) -> AppResult<String> {
+    let row: Option<(String, bool)> = sqlx::query_as(
+        "SELECT s.name, EXISTS (SELECT 1 FROM user_shops us WHERE us.shop_id = s.id AND us.user_id = $2) \
+         FROM shops s WHERE s.id = $1",
+    )
+    .bind(shop_id)
+    .bind(current.id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let not_found = || AppError::NotFound("Không tìm thấy quán.".to_owned());
+    let (name, assigned) = row.ok_or_else(not_found)?;
+    if current.is_owner() {
+        return Ok(name);
+    }
+    if !assigned {
+        return Err(not_found());
+    }
+    if access == ShopAccess::Manage && current.role != MANAGER {
+        return Err(AppError::Forbidden);
+    }
+    Ok(name)
 }

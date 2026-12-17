@@ -22,6 +22,9 @@ export const paths = {
     users: `${ROOTS.DASHBOARD}/users`,
     shops: `${ROOTS.DASHBOARD}/shops`,
     audit: `${ROOTS.DASHBOARD}/audit`,
+    menu: `${ROOTS.DASHBOARD}/menu`,
+    shopMenu: `${ROOTS.DASHBOARD}/shop-menu`,
+    tables: `${ROOTS.DASHBOARD}/tables`,
   },
   // Trang quản trị nền tảng
   platform: {

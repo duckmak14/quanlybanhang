@@ -7,7 +7,7 @@ Nạp khi Claude làm việc trong `backend/`. Bất biến ở `../CLAUDE.md` m
 |---|---|
 | `src/db.rs` | `tenant_tx` / `set_tenant` (RLS), `ensure_rls_enforced`, seed tài khoản nền tảng |
 | `src/auth.rs` | JWT (`aud` tenant / platform), extractor `SessionUser` / `CurrentUser` / `PlatformSession` / `PlatformUser` |
-| `src/routes/` | `auth` (cửa hàng), `users`, `shops`, `audit_log`, `platform`; ghép router + phục vụ frontend tĩnh ở `mod.rs` |
+| `src/routes/` | `auth` (cửa hàng), `users`, `shops` (+ `require_shop`: quyền theo quán), `menu`, `tables`, `audit_log`, `platform`; ghép router + phục vụ frontend tĩnh ở `mod.rs` |
 | `src/audit.rs` | `Entry`, `record` (cùng transaction), `diff` không bao giờ chứa bí mật |
 | `src/validate.rs` | Chuẩn hoá đầu vào (hàm thuần, có unit test) |
 | `src/config.rs` | `appsettings.json` (+ `appsettings.{APP_ENVIRONMENT}.json`), env ghi đè với `__` thay `:` |

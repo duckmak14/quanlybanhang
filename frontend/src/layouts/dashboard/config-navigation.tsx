@@ -26,6 +26,31 @@ export function useNavData() {
           },
         ],
       },
+      {
+        subheader: 'Bán hàng',
+        items: [
+          // Sửa thực đơn: Chủ quán; bật / tắt, báo hết món theo quán: mọi người (quyền chi tiết ở backend).
+          ...(isOwner
+            ? [
+                {
+                  title: 'Thực đơn',
+                  path: paths.dashboard.menu,
+                  icon: icon('solar:document-text-bold-duotone'),
+                },
+              ]
+            : []),
+          {
+            title: 'Món theo quán',
+            path: paths.dashboard.shopMenu,
+            icon: icon('solar:cup-hot-bold-duotone'),
+          },
+          {
+            title: 'Bàn',
+            path: paths.dashboard.tables,
+            icon: icon('solar:widget-bold-duotone'),
+          },
+        ],
+      },
       // Chỉ Chủ quán quản lý tài khoản, quán, nhật ký (backend cũng chặn API).
       ...(isOwner
         ? [

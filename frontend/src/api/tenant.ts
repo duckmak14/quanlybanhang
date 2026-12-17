@@ -3,11 +3,19 @@ import useSWR from 'swr';
 import axios, { fetcher, endpoints } from 'src/utils/axios';
 
 import type {
+  Area,
+  Menu,
   Page,
   Shop,
   UserRole,
+  ShopItem,
+  MenuItem,
   UserAdmin,
   AuditEntry,
+  ShopTables,
+  OptionGroup,
+  DiningTable,
+  MenuCategory,
   WithTemporaryPassword,
 } from 'src/types/api';
 
@@ -114,4 +122,119 @@ export function useAuditLog(filters: AuditFilters, enabled: boolean) {
     { keepPreviousData: true }
   );
   return { entries: data?.items ?? [], total: data?.total ?? 0, isLoading };
+}
+
+// ----------------------------------------------------------------------
+// Thực đơn (sửa: Chủ quán).
+
+/** `enabled = false` (không phải Chủ quán): không gọi API. */
+export function useMenu(enabled: boolean) {
+  const { data, isLoading, mutate } = useSWR<Menu>(enabled ? endpoints.menu.root : null, fetcher);
+  return { menu: data, isLoading, mutate };
+}
+
+export type CategoryInput = { name: string; active?: boolean };
+
+export async function saveCategory(id: string | null, input: CategoryInput) {
+  const res = id
+    ? await axios.put<MenuCategory>(endpoints.menu.category(id), input)
+    : await axios.post<MenuCategory>(endpoints.menu.categories, input);
+  return res.data;
+}
+
+/** Thay toàn bộ món. Size không có `id`: thêm mới; size cũ không gửi lên: bị ngừng. */
+export type ItemInput = {
+  categoryId: string;
+  name: string;
+  description: string;
+  active: boolean;
+  variants: { id?: string; name: string; price: number; active: boolean }[];
+  optionGroupIds: string[];
+};
+
+export async function saveItem(id: string | null, input: ItemInput) {
+  const res = id
+    ? await axios.put<MenuItem>(endpoints.menu.item(id), input)
+    : await axios.post<MenuItem>(endpoints.menu.items, input);
+  return res.data;
+}
+
+/** Thay toàn bộ nhóm tuỳ chọn. Tuỳ chọn cũ không gửi lên: bị ngừng. */
+export type OptionGroupInput = {
+  name: string;
+  minSelect: number;
+  maxSelect: number;
+  active: boolean;
+  options: { id?: string; name: string; priceDelta: number; isDefault: boolean; active: boolean }[];
+};
+
+export async function saveOptionGroup(id: string | null, input: OptionGroupInput) {
+  const res = id
+    ? await axios.put<OptionGroup>(endpoints.menu.optionGroup(id), input)
+    : await axios.post<OptionGroup>(endpoints.menu.optionGroups, input);
+  return res.data;
+}
+
+export type MenuReorderKind = 'category' | 'item' | 'optionGroup';
+
+export async function reorderMenu(kind: MenuReorderKind, ids: string[]) {
+  await axios.post(endpoints.menu.reorder, { kind, ids });
+}
+
+// ----------------------------------------------------------------------
+// Món theo quán, bàn.
+
+export function useShopItems(shopId: string | null) {
+  const { data, isLoading, mutate } = useSWR<ShopItem[]>(
+    shopId ? endpoints.menu.shopItems(shopId) : null,
+    fetcher
+  );
+  return { items: data ?? [], isLoading, mutate };
+}
+
+/** `disabled`: Quản lý trở lên; `soldOut`: mọi người ở quán. */
+export async function updateShopItem(
+  shopId: string,
+  itemId: string,
+  input: { disabled?: boolean; soldOut?: boolean }
+) {
+  const res = await axios.patch<ShopItem>(endpoints.menu.shopItem(shopId, itemId), input);
+  return res.data;
+}
+
+export function useShopTables(shopId: string | null) {
+  const { data, isLoading, mutate } = useSWR<ShopTables>(
+    shopId ? endpoints.tables.list(shopId) : null,
+    fetcher
+  );
+  return { areas: data?.areas ?? [], tables: data?.tables ?? [], isLoading, mutate };
+}
+
+export async function saveArea(
+  shopId: string,
+  id: string | null,
+  input: { name: string; active?: boolean }
+) {
+  const res = id
+    ? await axios.put<Area>(endpoints.tables.area(shopId, id), input)
+    : await axios.post<Area>(endpoints.tables.areas(shopId), input);
+  return res.data;
+}
+
+export type TableInput = {
+  name: string;
+  areaId: string | null;
+  seats: number | null;
+  active: boolean;
+};
+
+export async function saveTable(shopId: string, id: string | null, input: TableInput) {
+  const res = id
+    ? await axios.put<DiningTable>(endpoints.tables.table(shopId, id), input)
+    : await axios.post<DiningTable>(endpoints.tables.list(shopId), input);
+  return res.data;
+}
+
+export async function reorderTables(shopId: string, kind: 'area' | 'table', ids: string[]) {
+  await axios.post(endpoints.tables.reorder(shopId), { kind, ids });
 }

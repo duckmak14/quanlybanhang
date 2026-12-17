@@ -161,6 +161,42 @@ pub fn check_owner_change(c: &OwnerChange) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Giá / tiền cộng thêm: số nguyên đồng, 0–100.000.000.
+pub fn check_price(price: i64) -> Result<i64, &'static str> {
+    if (0..=100_000_000).contains(&price) {
+        Ok(price)
+    } else {
+        Err("Giá phải từ 0 đến 100.000.000 đ.")
+    }
+}
+
+/// Mô tả tuỳ chọn, tối đa 500 ký tự; rỗng → `None`.
+pub fn normalize_description(value: Option<&str>) -> Result<Option<String>, &'static str> {
+    optional(value)
+        .map(|v| normalize_text(v, 500, "", "Mô tả tối đa 500 ký tự."))
+        .transpose()
+}
+
+/// Số tuỳ chọn được chọn trong một nhóm: `0 ≤ min ≤ max`, `1 ≤ max ≤ 20`.
+pub fn check_select_range(min: i32, max: i32) -> Result<(), &'static str> {
+    if min < 0 || !(1..=20).contains(&max) {
+        return Err("Số lựa chọn tối thiểu từ 0, tối đa từ 1 đến 20.");
+    }
+    if min > max {
+        return Err("Số lựa chọn tối thiểu không được lớn hơn tối đa.");
+    }
+    Ok(())
+}
+
+/// Số ghế của bàn: 1–100.
+pub fn check_seats(seats: i32) -> Result<i32, &'static str> {
+    if (1..=100).contains(&seats) {
+        Ok(seats)
+    } else {
+        Err("Số ghế từ 1 đến 100.")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,5 +306,24 @@ mod tests {
     fn dedup() {
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         assert_eq!(dedup_ids(&[a, b, a]).len(), 2);
+    }
+
+    #[test]
+    fn menu_values() {
+        assert_eq!(check_price(0), Ok(0));
+        assert_eq!(check_price(35_000), Ok(35_000));
+        assert!(check_price(-1).is_err());
+        assert!(check_price(100_000_001).is_err());
+        assert_eq!(normalize_description(Some("  ")), Ok(None));
+        assert_eq!(normalize_description(Some(" Ngọt ")), Ok(Some("Ngọt".to_owned())));
+        assert!(normalize_description(Some(&"a".repeat(501))).is_err());
+        assert!(check_select_range(0, 3).is_ok());
+        assert!(check_select_range(1, 1).is_ok());
+        assert!(check_select_range(2, 1).is_err());
+        assert!(check_select_range(0, 0).is_err());
+        assert!(check_select_range(-1, 2).is_err());
+        assert!(check_select_range(0, 21).is_err());
+        assert!(check_seats(0).is_err());
+        assert_eq!(check_seats(4), Ok(4));
     }
 }

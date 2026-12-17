@@ -74,3 +74,11 @@ impl From<anyhow::Error> for AppError {
         AppError::Internal(error)
     }
 }
+
+/// Trùng khoá duy nhất → 409 với thông báo cụ thể; lỗi khác giữ nguyên cách đổi mặc định.
+pub fn unique_as(message: &'static str) -> impl FnOnce(sqlx::Error) -> AppError {
+    move |error| match &error {
+        sqlx::Error::Database(db) if db.is_unique_violation() => AppError::Conflict(message.to_owned()),
+        _ => error.into(),
+    }
+}

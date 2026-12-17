@@ -1,14 +1,16 @@
 mod audit_log;
 mod auth;
+mod menu;
 mod platform;
 mod shops;
+mod tables;
 mod users;
 
 use crate::error::AppError;
 use crate::state::AppState;
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::Uri;
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use axum::Router;
 use std::path::Path;
 use tower::util::{MapRequest, MapRequestLayer};
@@ -30,6 +32,23 @@ fn api() -> Router<AppState> {
         .route("/users/{id}/reset-password", post(users::reset_password))
         .route("/shops", get(shops::list).post(shops::create))
         .route("/shops/{id}", patch(shops::update))
+        // Thực đơn (Chủ quán) và thực đơn / bàn theo quán.
+        .route("/menu", get(menu::get_menu))
+        .route("/menu/categories", post(menu::create_category))
+        .route("/menu/categories/{id}", put(menu::update_category))
+        .route("/menu/items", post(menu::create_item))
+        .route("/menu/items/{id}", put(menu::update_item))
+        .route("/menu/option-groups", post(menu::create_option_group))
+        .route("/menu/option-groups/{id}", put(menu::update_option_group))
+        .route("/menu/reorder", post(menu::reorder))
+        .route("/shops/{id}/menu", get(menu::get_shop_menu))
+        .route("/shops/{id}/items", get(menu::list_shop_items))
+        .route("/shops/{id}/items/{item_id}", patch(menu::update_shop_item))
+        .route("/shops/{id}/tables", get(tables::list).post(tables::create_table))
+        .route("/shops/{id}/tables/reorder", post(tables::reorder))
+        .route("/shops/{id}/tables/{table_id}", put(tables::update_table))
+        .route("/shops/{id}/areas", post(tables::create_area))
+        .route("/shops/{id}/areas/{area_id}", put(tables::update_area))
         .route("/audit-log", get(audit_log::list))
         // Nền tảng.
         .route("/platform/auth/login", post(platform::login))
