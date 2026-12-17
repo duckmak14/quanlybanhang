@@ -7,18 +7,22 @@ import type {
   Menu,
   Page,
   Shop,
+  Order,
   Tenant,
   Station,
   UserRole,
   ShopItem,
   MenuItem,
+  OrderType,
   UserAdmin,
   AuditEntry,
   ShopTables,
   OptionGroup,
   DiningTable,
   ServiceMode,
+  DiscountKind,
   MenuCategory,
+  DeliveryChannel,
   WithTemporaryPassword,
 } from 'src/types/api';
 
@@ -275,4 +279,128 @@ export async function saveTable(shopId: string, id: string | null, input: TableI
 
 export async function reorderTables(shopId: string, kind: 'area' | 'table', ids: string[]) {
   await axios.post(endpoints.tables.reorder(shopId), { kind, ids });
+}
+
+// ----------------------------------------------------------------------
+// Đơn hàng (gọi món). Server tự tính giá; mọi thao tác sửa gửi `version` của đơn, lệch → 409 (tải lại đơn).
+
+/** Đơn đang mở của quán (mọi người ở quán), tự tải lại mỗi `refreshMs` (Q4: 3–5 giây). */
+export function useOpenOrders(shopId: string | null, refreshMs = 4000) {
+  const { data, error, isLoading, mutate } = useSWR<Order[]>(
+    shopId ? endpoints.orders.open(shopId) : null,
+    fetcher,
+    { refreshInterval: refreshMs }
+  );
+  return { orders: data ?? [], error, isLoading, mutate };
+}
+
+/** Một đơn. Đơn đã đóng: Quản lý trở lên. */
+export function useOrder(id: string | null, refreshMs = 4000) {
+  const { data, error, isLoading, mutate } = useSWR<Order>(
+    id ? endpoints.orders.details(id) : null,
+    fetcher,
+    { refreshInterval: refreshMs }
+  );
+  return { order: data, error, isLoading, mutate };
+}
+
+/** Món gọi: size + tuỳ chọn của món; giá do server tính. */
+export type OrderLineInput = {
+  itemId: string;
+  variantId: string;
+  optionIds: string[];
+  /** 1–99, mặc định 1. */
+  quantity?: number;
+  /** ≤ 100 ký tự. */
+  note?: string;
+};
+
+export type CreateOrderInput = {
+  type: OrderType;
+  /** Chỉ đơn tại chỗ; bàn phải trống. */
+  tableId?: string | null;
+  /** Bắt buộc với đơn giao hàng. */
+  channel?: DeliveryChannel | null;
+  channelRef?: string;
+  /** Tên / SĐT khách, ≤ 100 ký tự. */
+  customerNote?: string;
+  lines?: OrderLineInput[];
+};
+
+export async function createOrder(shopId: string, input: CreateOrderInput) {
+  const res = await axios.post<Order>(endpoints.orders.create(shopId), input);
+  return res.data;
+}
+
+export async function addOrderLines(id: string, version: number, lines: OrderLineInput[]) {
+  const res = await axios.post<Order>(endpoints.orders.lines(id), { version, lines });
+  return res.data;
+}
+
+/** Chỉ món chưa gửi. Trường thiếu giữ nguyên; `note: ''` là xoá; đổi size / tuỳ chọn thì tính lại giá. */
+export async function updateOrderLine(
+  id: string,
+  lineId: string,
+  input: {
+    version: number;
+    quantity?: number;
+    note?: string;
+    variantId?: string;
+    optionIds?: string[];
+  }
+) {
+  const res = await axios.patch<Order>(endpoints.orders.line(id, lineId), input);
+  return res.data;
+}
+
+/** Xoá món chưa gửi (ai cũng được). */
+export async function deleteOrderLine(id: string, lineId: string, version: number) {
+  const res = await axios.delete<Order>(withQuery(endpoints.orders.line(id, lineId), { version }));
+  return res.data;
+}
+
+/** Gửi mọi món chưa gửi tới trạm của món. */
+export async function sendOrder(id: string, version: number) {
+  const res = await axios.post<Order>(endpoints.orders.send(id), { version });
+  return res.data;
+}
+
+/** Huỷ món đã gửi / xong (Quản lý trở lên, bắt buộc lý do). `quantity` < số lượng: huỷ một phần. */
+export async function voidOrderLine(
+  id: string,
+  lineId: string,
+  input: { version: number; reason: string; quantity?: number }
+) {
+  const res = await axios.post<Order>(endpoints.orders.voidLine(id, lineId), input);
+  return res.data;
+}
+
+/**
+ * Giảm giá (Quản lý trở lên): có `lineId` là giảm dòng, không có là giảm cả đơn. `kind: null` bỏ giảm;
+ * đặt giảm bắt buộc `reason`. `percent`: 1–100.
+ */
+export async function setOrderDiscount(
+  id: string,
+  input: {
+    version: number;
+    lineId?: string;
+    kind: DiscountKind | null;
+    value?: number;
+    reason?: string;
+  }
+) {
+  const res = await axios.post<Order>(endpoints.orders.discount(id), input);
+  return res.data;
+}
+
+/** Chuyển đơn tại chỗ sang bàn trống cùng quán. */
+export async function moveOrder(id: string, version: number, tableId: string) {
+  const res = await axios.post<Order>(endpoints.orders.move(id), { version, tableId });
+  return res.data;
+}
+
+/** Huỷ đơn chưa trả. Có món đã gửi: Quản lý trở lên, bắt buộc lý do. */
+export async function cancelOrder(id: string, version: number, reason?: string) {
+  const res = await axios.post<Order>(endpoints.orders.cancel(id), { version, reason });
+  return res.data;
 }

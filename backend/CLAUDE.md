@@ -7,9 +7,10 @@ Nạp khi Claude làm việc trong `backend/`. Bất biến ở `../CLAUDE.md` m
 |---|---|
 | `src/db.rs` | `tenant_tx` / `set_tenant` (RLS), `ensure_rls_enforced`, seed tài khoản nền tảng |
 | `src/auth.rs` | JWT (`aud` tenant / platform), extractor `SessionUser` / `CurrentUser` / `PlatformSession` / `PlatformUser` |
-| `src/routes/` | `auth` (cửa hàng), `users`, `shops` (+ `require_shop`: quyền theo quán; cấu hình quán), `stations` (trạm), `tenant` (cài đặt cửa hàng), `menu`, `tables`, `audit_log`, `platform`; ghép router + phục vụ frontend tĩnh ở `mod.rs` |
+| `src/routes/` | `auth` (cửa hàng), `users`, `shops` (+ `require_shop`: quyền theo quán; cấu hình quán), `stations` (trạm), `tenant` (cài đặt cửa hàng), `menu`, `tables`, `orders` (đơn hàng), `audit_log`, `platform`; ghép router + phục vụ frontend tĩnh ở `mod.rs` |
 | `src/audit.rs` | `Entry`, `record` (cùng transaction), `diff` không bao giờ chứa bí mật |
 | `src/validate.rs` | Chuẩn hoá đầu vào (hàm thuần, có unit test) |
+| `src/pricing.rs` | Tính tiền đơn, mã đơn (hàm thuần, có unit test) |
 | `src/config.rs` | `appsettings.json` (+ `appsettings.{APP_ENVIRONMENT}.json`), env ghi đè với `__` thay `:` |
 | `migrations/` | Migration sqlx, tự chạy khi khởi động (`Database__RunMigrations=false` để tắt) |
 | `tests/api.rs` | Test tích hợp qua router với Postgres thật: cách ly tenant, quyền, khoá cửa hàng |

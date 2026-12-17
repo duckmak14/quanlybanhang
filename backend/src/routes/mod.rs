@@ -1,6 +1,7 @@
 mod audit_log;
 mod auth;
 mod menu;
+mod orders;
 mod platform;
 mod shops;
 mod stations;
@@ -54,6 +55,19 @@ fn api() -> Router<AppState> {
         .route("/shops/{id}/tables/{table_id}", put(tables::update_table))
         .route("/shops/{id}/areas", post(tables::create_area))
         .route("/shops/{id}/areas/{area_id}", put(tables::update_area))
+        // Đơn hàng (gọi món).
+        .route("/shops/{id}/orders", get(orders::list).post(orders::create))
+        .route("/orders/{id}", get(orders::get_order))
+        .route("/orders/{id}/lines", post(orders::add_lines))
+        .route(
+            "/orders/{id}/lines/{line_id}",
+            patch(orders::update_line).delete(orders::delete_line),
+        )
+        .route("/orders/{id}/lines/{line_id}/void", post(orders::void_line))
+        .route("/orders/{id}/send", post(orders::send))
+        .route("/orders/{id}/discount", post(orders::discount))
+        .route("/orders/{id}/move", post(orders::move_table))
+        .route("/orders/{id}/cancel", post(orders::cancel))
         .route("/audit-log", get(audit_log::list))
         // Nền tảng.
         .route("/platform/auth/login", post(platform::login))

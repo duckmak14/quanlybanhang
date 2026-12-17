@@ -1388,3 +1388,657 @@ async fn business_day_and_tenant_settings() {
     .await;
     assert_eq!(items[0]["soldOut"], false);
 }
+
+// ----------------------------------------------------------------------
+// Đơn hàng (docs/plans/orders.md, việc T2).
+
+/// Thực đơn cho đơn hàng: món "Trà sữa" size M 30.000 / L 40.000, nhóm "Đường" (đúng 1), "Topping" (0–2, trân châu
+/// +5.000, thạch +7.000).
+struct OrderMenu {
+    item: String,
+    m: String,
+    l: String,
+    sugar: String,
+    sugar_less: String,
+    pearl: String,
+    jelly: String,
+    station: String,
+}
+
+async fn seed_order_menu(ctx: &Ctx, t: &Tenant) -> OrderMenu {
+    let token = Some(t.owner_token.as_str());
+    let post = |path: &'static str, body: Value| call(&ctx.app, Method::POST, path, token, Some(body));
+    let (status, cat) = post("/api/menu/categories", json!({ "name": "Trà sữa" })).await;
+    assert_eq!(status, StatusCode::OK, "{cat}");
+    let (_, sugar) = post(
+        "/api/menu/option-groups",
+        json!({ "name": "Đường", "minSelect": 1, "maxSelect": 1,
+                "options": [{ "name": "100%", "isDefault": true }, { "name": "50%" }] }),
+    )
+    .await;
+    let (_, topping) = post(
+        "/api/menu/option-groups",
+        json!({ "name": "Topping", "minSelect": 0, "maxSelect": 2,
+                "options": [{ "name": "Trân châu", "priceDelta": 5000 }, { "name": "Thạch", "priceDelta": 7000 }] }),
+    )
+    .await;
+    let (status, item) = post(
+        "/api/menu/items",
+        json!({ "categoryId": cat["id"], "name": "Trà sữa",
+                "variants": [{ "name": "M", "price": 30000 }, { "name": "L", "price": 40000 }],
+                "optionGroupIds": [sugar["id"], topping["id"]] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{item}");
+    let s = |v: &Value| v.as_str().unwrap().to_owned();
+    OrderMenu {
+        item: s(&item["id"]),
+        m: s(&item["variants"][0]["id"]),
+        l: s(&item["variants"][1]["id"]),
+        sugar: s(&sugar["options"][0]["id"]),
+        sugar_less: s(&sugar["options"][1]["id"]),
+        pearl: s(&topping["options"][0]["id"]),
+        jelly: s(&topping["options"][1]["id"]),
+        station: s(&cat["stationId"]),
+    }
+}
+
+async fn new_table(ctx: &Ctx, t: &Tenant, shop: &str, name: &str) -> String {
+    let (status, body) = call(
+        &ctx.app,
+        Method::POST,
+        &format!("/api/shops/{shop}/tables"),
+        Some(&t.owner_token),
+        Some(json!({ "name": name })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["id"].as_str().unwrap().to_owned()
+}
+
+async fn open_order(ctx: &Ctx, token: &str, shop: &str, body: Value) -> (StatusCode, Value) {
+    call(
+        &ctx.app,
+        Method::POST,
+        &format!("/api/shops/{shop}/orders"),
+        Some(token),
+        Some(body),
+    )
+    .await
+}
+
+/// POST `/api/orders/{id}/<action>`.
+async fn order_action(ctx: &Ctx, token: &str, order: &Value, action: &str, body: Value) -> (StatusCode, Value) {
+    let path = format!("/api/orders/{}/{action}", order["id"].as_str().unwrap());
+    call(&ctx.app, Method::POST, &path, Some(token), Some(body)).await
+}
+
+#[tokio::test]
+async fn orders_price_on_server() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let staff = user_token(&ctx, &a, "nv1", "Staff", vec![&shop]).await;
+    let table = new_table(&ctx, &a, &shop, "Bàn 1").await;
+
+    // Giá client gửi bị bỏ qua: L 40.000 + trân châu 5.000 + thạch 7.000 = 52.000 × 2.
+    let (status, order) = open_order(
+        &ctx,
+        &staff,
+        &shop,
+        json!({ "type": "dine_in", "tableId": table, "customerNote": "Anh Nam 0909",
+                "lines": [{ "itemId": menu.item, "variantId": menu.l,
+                            "optionIds": [menu.jelly, menu.sugar, menu.pearl], "quantity": 2, "note": "ít đá",
+                            "unitPrice": 1, "lineTotal": 1, "total": 1 }],
+                "total": 1, "subtotal": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    let code = order["code"].as_str().unwrap();
+    assert!(
+        code.starts_with("Q1-") && code.ends_with("-0001") && code.len() == "Q1-20261218-0001".len(),
+        "{code}"
+    );
+    assert_eq!(order["number"], 1);
+    assert_eq!(order["status"], "open");
+    assert_eq!(order["version"], 1);
+    assert_eq!(order["tableName"], "Bàn 1");
+    let line = &order["lines"][0];
+    assert_eq!(line["unitPrice"], 52000);
+    assert_eq!(line["lineTotal"], 104000);
+    assert_eq!(line["status"], "new");
+    assert_eq!(line["stationId"], menu.station.as_str());
+    assert_eq!(line["itemName"], "Trà sữa");
+    assert_eq!(line["variantName"], "L");
+    // Bản chụp tuỳ chọn theo thứ tự thực đơn.
+    let names: Vec<&str> = line["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["optionName"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["100%", "Trân châu", "Thạch"]);
+    assert_eq!(
+        (order["subtotal"].clone(), order["total"].clone()),
+        (json!(104000), json!(104000))
+    );
+
+    // Đổi giá thực đơn sau khi gọi: dòng cũ giữ bản chụp.
+    let (_, full) = call(&ctx.app, Method::GET, "/api/menu", Some(&a.owner_token), None).await;
+    let mut item = full["items"].as_array().unwrap()[0].clone();
+    item["variants"][1]["price"] = json!(99000);
+    let (status, body) = call(
+        &ctx.app,
+        Method::PUT,
+        &format!("/api/menu/items/{}", menu.item),
+        Some(&a.owner_token),
+        Some(item),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let order_path = format!("/api/orders/{}", order["id"].as_str().unwrap());
+    let (_, order) = call(&ctx.app, Method::GET, &order_path, Some(&staff), None).await;
+    assert_eq!(order["lines"][0]["unitPrice"], 52000);
+
+    // Thêm món: thiếu nhóm bắt buộc / vượt tối đa / size của món khác / số lượng sai / ghi chú dài → 400.
+    let add = |lines: Value, version: Value| {
+        let order = order.clone();
+        let staff = staff.clone();
+        let ctx = &ctx;
+        async move {
+            order_action(
+                ctx,
+                &staff,
+                &order,
+                "lines",
+                json!({ "version": version, "lines": lines }),
+            )
+            .await
+        }
+    };
+    let v = order["version"].clone();
+    for bad_line in [
+        json!({ "itemId": menu.item, "variantId": menu.m }),
+        json!({ "itemId": menu.item, "variantId": menu.m, "optionIds": [menu.sugar, menu.sugar_less] }),
+        json!({ "itemId": menu.item, "variantId": Uuid::new_v4(), "optionIds": [menu.sugar] }),
+        json!({ "itemId": menu.item, "variantId": menu.m, "optionIds": [menu.sugar], "quantity": 100 }),
+        json!({ "itemId": menu.item, "variantId": menu.m, "optionIds": [menu.sugar], "note": "x".repeat(101) }),
+        json!({ "itemId": Uuid::new_v4(), "variantId": menu.m, "optionIds": [menu.sugar] }),
+    ] {
+        let (status, body) = add(json!([bad_line]), v.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_line} → {body}");
+    }
+
+    // Món hết hôm nay / bị tắt ở quán → chặn (Q17).
+    let item_path = format!("/api/shops/{shop}/items/{}", menu.item);
+    let ok_line = json!([{ "itemId": menu.item, "variantId": menu.m, "optionIds": [menu.sugar_less] }]);
+    call(
+        &ctx.app,
+        Method::PATCH,
+        &item_path,
+        Some(&staff),
+        Some(json!({ "soldOut": true })),
+    )
+    .await;
+    let (status, body) = add(ok_line.clone(), v.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["message"].as_str().unwrap().contains("hết hôm nay"), "{body}");
+    let (status, _) = open_order(&ctx, &staff, &shop, json!({ "type": "takeaway", "lines": ok_line })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    call(
+        &ctx.app,
+        Method::PATCH,
+        &item_path,
+        Some(&staff),
+        Some(json!({ "soldOut": false })),
+    )
+    .await;
+    call(
+        &ctx.app,
+        Method::PATCH,
+        &item_path,
+        Some(&a.owner_token),
+        Some(json!({ "disabled": true })),
+    )
+    .await;
+    let (status, _) = add(ok_line.clone(), v.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    call(
+        &ctx.app,
+        Method::PATCH,
+        &item_path,
+        Some(&a.owner_token),
+        Some(json!({ "disabled": false })),
+    )
+    .await;
+
+    // Bán lại: M 30.000 + đường 50% = 30.000.
+    let (status, order) = add(ok_line.clone(), v.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    assert_eq!(order["lines"][1]["unitPrice"], 30000);
+    assert_eq!(order["total"], 134000);
+    assert_eq!(order["version"], 2);
+
+    // Sửa món chưa gửi: số lượng + đổi size (giá theo thực đơn hiện tại).
+    let line_path = |line: &Value, q: &str| format!("{order_path}/lines/{}{q}", line["id"].as_str().unwrap());
+    let (status, order) = call(
+        &ctx.app,
+        Method::PATCH,
+        &line_path(&order["lines"][1], ""),
+        Some(&staff),
+        Some(json!({ "version": 2, "quantity": 3, "note": "nóng", "unitPrice": 5 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    assert_eq!(order["lines"][1]["lineTotal"], 90000);
+    assert_eq!(order["lines"][1]["note"], "nóng");
+    assert_eq!(order["total"], 194000);
+
+    // Gửi bếp: món mới → `sent`; món đã gửi không xoá / sửa được.
+    let (status, order) = order_action(&ctx, &staff, &order, "send", json!({ "version": 3 })).await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    assert!(order["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|l| l["status"] == "sent" && !l["sentAt"].is_null()));
+    let (status, _) = order_action(&ctx, &staff, &order, "send", json!({ "version": 4 })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(
+        &ctx.app,
+        Method::DELETE,
+        &line_path(&order["lines"][0], "?version=4"),
+        Some(&staff),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Món mới thêm sau rồi xoá được.
+    let (_, order) = order_action(&ctx, &staff, &order, "lines", json!({ "version": 4, "lines": ok_line })).await;
+    assert_eq!(order["total"], 224000);
+    let (status, order) = call(
+        &ctx.app,
+        Method::DELETE,
+        &line_path(&order["lines"][2], "?version=5"),
+        Some(&staff),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    assert_eq!(order["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(order["total"], 194000);
+
+    // Giao hàng: cần kênh; mang đi không có bàn / kênh. Số đơn tăng dần.
+    let (status, _) = open_order(&ctx, &staff, &shop, json!({ "type": "delivery" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = open_order(&ctx, &staff, &shop, json!({ "type": "takeaway", "tableId": table })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, d) = open_order(
+        &ctx,
+        &staff,
+        &shop,
+        json!({ "type": "delivery", "channel": "grab", "channelRef": "GF-123" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    assert_eq!(
+        (d["channel"].clone(), d["channelRef"].clone(), d["number"].clone()),
+        (json!("grab"), json!("GF-123"), json!(2))
+    );
+    let (_, list) = call(
+        &ctx.app,
+        Method::GET,
+        &format!("/api/shops/{shop}/orders?status=open"),
+        Some(&staff),
+        None,
+    )
+    .await;
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(list[0]["lines"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn order_permissions_versions_and_tables() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let staff = user_token(&ctx, &a, "nv1", "Staff", vec![&shop]).await;
+    let manager = user_token(&ctx, &a, "ql1", "Manager", vec![&shop]).await;
+    let outsider = user_token(&ctx, &a, "nv2", "Staff", vec![]).await;
+    let t1 = new_table(&ctx, &a, &shop, "Bàn 1").await;
+    let t2 = new_table(&ctx, &a, &shop, "Bàn 2").await;
+    let t3 = new_table(&ctx, &a, &shop, "Bàn 3").await;
+    let line = json!({ "itemId": menu.item, "variantId": menu.m, "optionIds": [menu.sugar], "quantity": 4 });
+
+    let (status, order) = open_order(
+        &ctx,
+        &staff,
+        &shop,
+        json!({ "type": "dine_in", "tableId": t1, "lines": [line] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    // Nhân viên không được gán quán: 404.
+    let order_path = format!("/api/orders/{}", order["id"].as_str().unwrap());
+    let (status, _) = call(&ctx.app, Method::GET, &order_path, Some(&outsider), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = open_order(&ctx, &outsider, &shop, json!({ "type": "takeaway" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Hai đơn mở trên một bàn → 409.
+    let (status, body) = open_order(&ctx, &manager, &shop, json!({ "type": "dine_in", "tableId": t1 })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    // Version cũ → 409.
+    let (status, body) = order_action(&ctx, &staff, &order, "send", json!({ "version": 0 })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, order) = order_action(&ctx, &staff, &order, "send", json!({ "version": 1 })).await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    let (status, _) = order_action(&ctx, &staff, &order, "lines", json!({ "version": 1, "lines": [line] })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let v = order["version"].as_i64().unwrap();
+    let line_id = order["lines"][0]["id"].as_str().unwrap().to_owned();
+    let void_action = format!("lines/{line_id}/void");
+
+    // Huỷ món đã gửi: Nhân viên 403; Quản lý cần lý do; huỷ 1 trong 4 tách dòng `void`.
+    let (status, _) = order_action(
+        &ctx,
+        &staff,
+        &order,
+        &void_action,
+        json!({ "version": v, "reason": "khách đổi ý" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = order_action(&ctx, &manager, &order, &void_action, json!({ "version": v })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, order) = order_action(
+        &ctx,
+        &manager,
+        &order,
+        &void_action,
+        json!({ "version": v, "reason": "khách đổi ý", "quantity": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    let lines = order["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        (lines[0]["quantity"].clone(), lines[0]["status"].clone()),
+        (json!(3), json!("sent"))
+    );
+    assert_eq!(
+        (lines[1]["quantity"].clone(), lines[1]["status"].clone()),
+        (json!(1), json!("void"))
+    );
+    assert_eq!(lines[1]["voidReason"], "khách đổi ý");
+    // Tổng chỉ tính dòng chưa huỷ.
+    assert_eq!(order["total"], 90000);
+
+    // Giảm giá: Nhân viên 403; Quản lý cần lý do; 10% dòng rồi 5.000 cả đơn.
+    let v = order["version"].as_i64().unwrap();
+    let discount = |line: Option<&str>, kind: &str, value: i64, reason: Option<&str>| json!({ "version": v, "lineId": line, "kind": kind, "value": value, "reason": reason });
+    let (status, _) = order_action(
+        &ctx,
+        &staff,
+        &order,
+        "discount",
+        discount(None, "amount", 5000, Some("quen")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = order_action(&ctx, &manager, &order, "discount", discount(None, "amount", 5000, None)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = order_action(
+        &ctx,
+        &manager,
+        &order,
+        "discount",
+        discount(None, "percent", 101, Some("x")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, order) = order_action(
+        &ctx,
+        &manager,
+        &order,
+        "discount",
+        discount(Some(&line_id), "percent", 10, Some("khách quen")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    assert_eq!(order["lines"][0]["discountAmount"], 9000);
+    assert_eq!(order["total"], 81000);
+    let v = order["version"].as_i64().unwrap();
+    let (status, order) = order_action(
+        &ctx,
+        &manager,
+        &order,
+        "discount",
+        json!({ "version": v, "kind": "amount", "value": 500000, "reason": "mời" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    // Giảm không vượt tổng, không âm.
+    assert_eq!(
+        (order["discountAmount"].clone(), order["total"].clone()),
+        (json!(81000), json!(0))
+    );
+
+    // Chuyển bàn: chỉ sang bàn trống.
+    let (status, other) = open_order(&ctx, &staff, &shop, json!({ "type": "dine_in", "tableId": t2 })).await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    let v = order["version"].as_i64().unwrap();
+    let (status, body) = order_action(&ctx, &staff, &order, "move", json!({ "version": v, "tableId": t2 })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, order) = order_action(&ctx, &staff, &order, "move", json!({ "version": v, "tableId": t3 })).await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    assert_eq!(order["tableName"], "Bàn 3");
+    // Bàn 1 trống lại: mở đơn mới được.
+    let (status, _) = open_order(&ctx, &staff, &shop, json!({ "type": "dine_in", "tableId": t1 })).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Huỷ đơn: chưa có món đã gửi → Nhân viên huỷ được, không cần lý do.
+    let (status, other) = order_action(&ctx, &staff, &other, "cancel", json!({ "version": other["version"] })).await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert_eq!(other["status"], "cancelled");
+    // Có món đã gửi → Nhân viên 403; Quản lý cần lý do.
+    let v = order["version"].as_i64().unwrap();
+    let (status, _) = order_action(
+        &ctx,
+        &staff,
+        &order,
+        "cancel",
+        json!({ "version": v, "reason": "khách về" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = order_action(&ctx, &manager, &order, "cancel", json!({ "version": v })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, order) = order_action(
+        &ctx,
+        &manager,
+        &order,
+        "cancel",
+        json!({ "version": v, "reason": "khách về" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    assert_eq!(order["cancelReason"], "khách về");
+    // Đơn đã đóng: không sửa được; Nhân viên không xem lại được.
+    let v = order["version"].as_i64().unwrap();
+    let (status, _) = order_action(
+        &ctx,
+        &manager,
+        &order,
+        "lines",
+        json!({ "version": v, "lines": [line] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = call(&ctx.app, Method::GET, &order_path, Some(&staff), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(&ctx.app, Method::GET, &order_path, Some(&manager), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Nhật ký: huỷ món, giảm giá (2), chuyển bàn, huỷ đơn (2).
+    for (action, count) in [
+        ("order.line_void", 1),
+        ("order.discount", 2),
+        ("order.move", 1),
+        ("order.cancel", 2),
+    ] {
+        let (_, log) = call(
+            &ctx.app,
+            Method::GET,
+            &format!("/api/audit-log?action={action}"),
+            Some(&a.owner_token),
+            None,
+        )
+        .await;
+        assert_eq!(log["items"].as_array().unwrap().len(), count, "{action}: {log}");
+    }
+    let (_, log) = call(
+        &ctx.app,
+        Method::GET,
+        "/api/audit-log?action=order.line_void",
+        Some(&a.owner_token),
+        None,
+    )
+    .await;
+    assert_eq!(log["items"][0]["changes"]["reason"], "khách đổi ý");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn order_numbers_are_unique_under_concurrency() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..12 {
+        let app = ctx.app.clone();
+        let token = a.owner_token.clone();
+        let path = format!("/api/shops/{shop}/orders");
+        set.spawn(async move {
+            call(
+                &app,
+                Method::POST,
+                &path,
+                Some(&token),
+                Some(json!({ "type": "takeaway" })),
+            )
+            .await
+        });
+    }
+    let mut numbers = Vec::new();
+    let mut codes = std::collections::HashSet::new();
+    while let Some(res) = set.join_next().await {
+        let (status, body) = res.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        numbers.push(body["number"].as_i64().unwrap());
+        codes.insert(body["code"].as_str().unwrap().to_owned());
+    }
+    numbers.sort();
+    assert_eq!(numbers, (1..=12).collect::<Vec<_>>());
+    assert_eq!(codes.len(), 12);
+    // Đơn tạo sau đó tiếp tục dãy số.
+    let (_, next) = open_order(&ctx, &a.owner_token, &shop, json!({ "type": "takeaway" })).await;
+    assert_eq!(next["number"], 13);
+}
+
+#[tokio::test]
+async fn orders_are_isolated() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let b = new_tenant(&ctx).await;
+    let shop_a = first_shop(&ctx, &a).await;
+    let shop_b = first_shop(&ctx, &b).await;
+    let menu_a = seed_order_menu(&ctx, &a).await;
+    let menu_b = seed_order_menu(&ctx, &b).await;
+    let table_a = new_table(&ctx, &a, &shop_a, "Bàn 1").await;
+    let line_a = json!({ "itemId": menu_a.item, "variantId": menu_a.m, "optionIds": [menu_a.sugar] });
+    let (status, order) = open_order(
+        &ctx,
+        &a.owner_token,
+        &shop_a,
+        json!({ "type": "dine_in", "tableId": table_a, "lines": [line_a] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    let order_path = format!("/api/orders/{}", order["id"].as_str().unwrap());
+
+    // B không thấy / sửa được đơn, quán, bàn, món của A: 404 / 400 như không tồn tại.
+    let bt = b.owner_token.as_str();
+    let (status, _) = call(&ctx.app, Method::GET, &order_path, Some(bt), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(
+        &ctx.app,
+        Method::GET,
+        &format!("/api/shops/{shop_a}/orders"),
+        Some(bt),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    for action in ["send", "cancel"] {
+        let (status, _) = order_action(&ctx, bt, &order, action, json!({ "version": 1, "reason": "x" })).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{action}");
+    }
+    // Bàn / món của A dùng trong quán của B: bị chặn.
+    let (status, _) = open_order(&ctx, bt, &shop_b, json!({ "type": "dine_in", "tableId": table_a })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = open_order(&ctx, bt, &shop_b, json!({ "type": "takeaway", "lines": [line_a] })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let line_b = json!({ "itemId": menu_b.item, "variantId": menu_b.m, "optionIds": [menu_b.sugar] });
+    let (status, own) = open_order(&ctx, bt, &shop_b, json!({ "type": "takeaway", "lines": [line_b] })).await;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    // Số đơn đếm riêng từng cửa hàng.
+    assert_eq!(own["number"], 1);
+    let (_, list) = call(
+        &ctx.app,
+        Method::GET,
+        &format!("/api/shops/{shop_b}/orders"),
+        Some(bt),
+        None,
+    )
+    .await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    // Ở mức DB: transaction của B chỉ thấy dòng của B ở cả 3 bảng, không ghi được dòng mang tenant A.
+    let mut tx = db::tenant_tx(&ctx.pool, b.id).await.unwrap();
+    for table in ["order_counters", "orders", "order_lines"] {
+        let other: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {table} WHERE tenant_id <> $1"
+        )))
+        .bind(b.id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(other, 0, "{table}");
+        let own: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(own, 1, "{table}");
+    }
+    let order_a: Uuid = order["id"].as_str().unwrap().parse().unwrap();
+    let updated = sqlx::query("UPDATE orders SET total = 0 WHERE id = $1")
+        .bind(order_a)
+        .execute(&mut *tx)
+        .await
+        .unwrap()
+        .rows_affected();
+    assert_eq!(updated, 0);
+    let denied = sqlx::query(
+        "INSERT INTO order_counters (tenant_id, shop_id, business_date, last_no) VALUES ($1, $2, '2026-01-01', 1)",
+    )
+    .bind(a.id)
+    .bind(shop_a.parse::<Uuid>().unwrap())
+    .execute(&mut *tx)
+    .await;
+    assert!(denied.is_err());
+    tx.rollback().await.unwrap();
+}

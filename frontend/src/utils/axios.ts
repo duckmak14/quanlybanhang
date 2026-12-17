@@ -108,6 +108,19 @@ export const endpoints = {
     areas: (shopId: string) => `/api/shops/${shopId}/areas`,
     area: (shopId: string, id: string) => `/api/shops/${shopId}/areas/${id}`,
   },
+  orders: {
+    /** Đơn đang mở của quán (`?status=open`), kèm món. */
+    open: (shopId: string) => `/api/shops/${shopId}/orders?status=open`,
+    create: (shopId: string) => `/api/shops/${shopId}/orders`,
+    details: (id: string) => `/api/orders/${id}`,
+    lines: (id: string) => `/api/orders/${id}/lines`,
+    line: (id: string, lineId: string) => `/api/orders/${id}/lines/${lineId}`,
+    voidLine: (id: string, lineId: string) => `/api/orders/${id}/lines/${lineId}/void`,
+    send: (id: string) => `/api/orders/${id}/send`,
+    discount: (id: string) => `/api/orders/${id}/discount`,
+    move: (id: string) => `/api/orders/${id}/move`,
+    cancel: (id: string) => `/api/orders/${id}/cancel`,
+  },
   platform: {
     login: '/api/platform/auth/login',
     me: '/api/platform/auth/me',

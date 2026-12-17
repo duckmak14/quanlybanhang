@@ -257,3 +257,115 @@ export type DiningTable = {
 };
 
 export type ShopTables = { areas: Area[]; tables: DiningTable[] };
+
+// ----------------------------------------------------------------------
+// Đơn hàng (docs/plans/orders.md, T2). Tiền: số nguyên đồng; server tự tính, mọi giá client gửi bị bỏ qua.
+
+export type OrderType = 'dine_in' | 'takeaway' | 'delivery';
+
+export const ORDER_TYPE_LABELS: Record<OrderType, string> = {
+  dine_in: 'Tại chỗ',
+  takeaway: 'Mang đi',
+  delivery: 'Giao hàng',
+};
+
+/** `paid` / `voided` do T3 (thanh toán, huỷ hoá đơn) đặt. */
+export type OrderStatus = 'open' | 'paid' | 'cancelled' | 'voided';
+
+export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
+  open: 'Đang mở',
+  paid: 'Đã thanh toán',
+  cancelled: 'Đã huỷ',
+  voided: 'Đã huỷ hoá đơn',
+};
+
+export type DeliveryChannel = 'grab' | 'shopeefood' | 'be' | 'other';
+
+export const DELIVERY_CHANNEL_LABELS: Record<DeliveryChannel, string> = {
+  grab: 'GrabFood',
+  shopeefood: 'ShopeeFood',
+  be: 'beFood',
+  other: 'Khác',
+};
+
+/** `new` chưa gửi → `sent` đã gửi bếp → `done` xong; `void` đã huỷ. */
+export type OrderLineStatus = 'new' | 'sent' | 'done' | 'void';
+
+export const ORDER_LINE_STATUS_LABELS: Record<OrderLineStatus, string> = {
+  new: 'Chưa gửi',
+  sent: 'Đã gửi',
+  done: 'Xong',
+  void: 'Đã huỷ',
+};
+
+export type DiscountKind = 'percent' | 'amount';
+
+/** Tuỳ chọn đã chọn, chụp lúc gọi món. */
+export type OrderLineOption = {
+  groupId: string;
+  groupName: string;
+  optionId: string;
+  optionName: string;
+  priceDelta: number;
+};
+
+export type OrderLine = {
+  id: string;
+  orderId: string;
+  itemId: string;
+  variantId: string;
+  stationId: string;
+  itemName: string;
+  variantName: string;
+  options: OrderLineOption[];
+  unitPrice: number;
+  quantity: number;
+  note: string | null;
+  discountKind: DiscountKind | null;
+  discountValue: number | null;
+  discountAmount: number;
+  discountReason: string | null;
+  lineTotal: number;
+  status: OrderLineStatus;
+  sentAt: string | null;
+  doneAt: string | null;
+  voidReason: string | null;
+  voidedBy: string | null;
+  voidedAt: string | null;
+  createdBy: string;
+  createdAt: string;
+};
+
+export type Order = {
+  id: string;
+  shopId: string;
+  /** Ngày làm việc `yyyy-mm-dd`. */
+  businessDate: string;
+  number: number;
+  /** `Q1-20261218-0042`. */
+  code: string;
+  type: OrderType;
+  tableId: string | null;
+  tableName: string | null;
+  channel: DeliveryChannel | null;
+  channelRef: string | null;
+  customerNote: string | null;
+  status: OrderStatus;
+  /** Gửi kèm mọi thao tác sửa; lệch → 409, tải lại đơn. */
+  version: number;
+  subtotal: number;
+  discountKind: DiscountKind | null;
+  discountValue: number | null;
+  discountAmount: number;
+  discountReason: string | null;
+  total: number;
+  cancelReason: string | null;
+  openedBy: string;
+  openedByName: string;
+  closedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  closedAt: string | null;
+  paidAt: string | null;
+  lines: OrderLine[];
+};

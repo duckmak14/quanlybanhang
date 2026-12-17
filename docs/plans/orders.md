@@ -65,6 +65,27 @@ Chi tiết T1 đã làm (migration `20261219000000_orders_foundation.sql`), các
 - `business_date(ts)` trả NULL ngoài transaction đã đặt cửa hàng. Nhật ký: `station.create` / `station.update`,
   `tenant.update_settings`.
 
+Chi tiết T2 đã làm (migration `20261220000000_orders.sql`, `routes/orders.rs`, `pricing.rs`), các việc sau dựa vào:
+- `order_counters` khoá chính `(tenant_id, shop_id, business_date)` (bất biến: khoá kèm `tenant_id`). Số đơn ≥ 4 chữ số
+  (quá 9999 thì thành 5 chữ số, không cắt). `orders` / `order_lines` trỏ `shops`, `users` không `CASCADE`.
+- Đơn `dine_in` có thể **không có bàn** (ăn tại chỗ, gọi ở quầy); quán `service_mode = counter` không nhận đơn theo bàn;
+  bàn ngừng dùng không chọn được. `channel` chỉ ở đơn `delivery`; `channelRef` ≤ 50, `customerNote` ≤ 100 ký tự.
+- `POST /api/shops/{id}/orders` nhận luôn `lines` (gọi món khi tạo); đơn mới có `version = 1`, mỗi thao tác sửa +1.
+  `GET …/orders` chỉ nhận `status=open` (lịch sử là T3), trả kèm món. `GET /api/orders/{id}` đơn đã đóng: Quản lý+.
+- Món bị chặn (400, kèm tên món): món / danh mục ngừng, tắt ở quán, hết hôm nay, size ngừng / không thuộc món. Nhóm
+  tuỳ chọn không còn tuỳ chọn đang dùng thì không bắt buộc (giống thực đơn quán). Tối đa 50 món mỗi lần gọi.
+- `PATCH …/lines/{lineId}` (món `new`): `quantity`, `note` (`''` là xoá), `variantId`, `optionIds`; đổi size / tuỳ chọn
+  thì tính lại giá theo thực đơn hiện tại. `DELETE` gửi `?version=`. `send` khi không có món mới → 400.
+- Huỷ món (`…/void`) chỉ cho món `sent` / `done`; `quantity` nhỏ hơn số lượng = huỷ một phần, phần huỷ tách thành dòng
+  `void` riêng. Lý do ≤ 200 ký tự.
+- Giảm giá: `percent` 1–100 (số nguyên), `amount` 1–1.000.000.000 đ; vượt số tiền được giảm thì cắt bằng (không âm).
+  Giảm dòng tính trên đơn giá × số lượng; giảm đơn tính trên Σ dòng (đã trừ giảm dòng). `kind: null` = bỏ giảm
+  (Quản lý+, không cần lý do). Dòng `void` không giảm được.
+- Chuyển bàn: mọi người ở quán (Q22 không giới hạn quyền), chỉ đơn `dine_in`; trùng bàn đang có đơn mở → 409.
+- Huỷ đơn: dòng món giữ nguyên trạng thái → **T4** màn bếp phải lọc đơn `status IN ('open', 'paid')`.
+- Nhật ký: `order.line_void`, `order.discount`, `order.move`, `order.cancel` (huỷ đơn luôn ghi). Không ghi tạo đơn /
+  thêm món. Lỗi: version lệch hoặc đơn đã đóng → 409; thiếu quyền → 403; đơn của quán không được gán → 404.
+
 ### 2.2 Bảng mới
 | Bảng | Việc | Cột chính / ràng buộc |
 |---|---|---|
