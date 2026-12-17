@@ -2042,3 +2042,479 @@ async fn orders_are_isolated() {
     assert!(denied.is_err());
     tx.rollback().await.unwrap();
 }
+
+// ----------------------------------------------------------------------
+// Thanh toán + ca thu ngân (docs/plans/orders.md, việc T3).
+
+/// Đơn mang đi một ly Trà sữa M (30.000 đ), món còn `new`.
+async fn takeaway_order(ctx: &Ctx, token: &str, shop: &str, menu: &OrderMenu) -> Value {
+    let (status, order) = open_order(
+        ctx,
+        token,
+        shop,
+        json!({ "type": "takeaway",
+                "lines": [{ "itemId": menu.item, "variantId": menu.m, "optionIds": [menu.sugar] }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    assert_eq!(order["amountDue"], 30000);
+    order
+}
+
+async fn shop_get(ctx: &Ctx, token: &str, shop: &str, path: &str) -> (StatusCode, Value) {
+    call(
+        &ctx.app,
+        Method::GET,
+        &format!("/api/shops/{shop}/{path}"),
+        Some(token),
+        None,
+    )
+    .await
+}
+
+async fn shop_post(ctx: &Ctx, token: &str, shop: &str, path: &str, body: Value) -> (StatusCode, Value) {
+    call(
+        &ctx.app,
+        Method::POST,
+        &format!("/api/shops/{shop}/{path}"),
+        Some(token),
+        Some(body),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn payments_and_cash_shifts() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let staff = user_token(&ctx, &a, "nv1", "Staff", vec![&shop]).await;
+    let manager = user_token(&ctx, &a, "ql1", "Manager", vec![&shop]).await;
+    let table = new_table(&ctx, &a, &shop, "Bàn 1").await;
+
+    // Chưa mở ca: tiền mặt bị chặn, chuyển khoản được; đơn không bàn trả xong tự gửi bếp.
+    let (_, none) = shop_get(&ctx, &staff, &shop, "shift").await;
+    assert_eq!(none, Value::Null);
+    let before_shift = takeaway_order(&ctx, &staff, &shop, &menu).await;
+    let (status, body) = order_action(
+        &ctx,
+        &staff,
+        &before_shift,
+        "pay",
+        json!({ "version": 1, "payments": [{ "method": "cash", "amount": 30000 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, paid) = order_action(
+        &ctx,
+        &staff,
+        &before_shift,
+        "pay",
+        json!({ "version": 1, "payments": [{ "method": "transfer", "amount": 30000 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{paid}");
+    assert_eq!(paid["status"], "paid");
+    assert_eq!(paid["amountDue"], 0);
+    assert_eq!(paid["lines"][0]["status"], "sent");
+    assert!(paid["payments"][0]["shiftId"].is_null());
+    assert!(paid["paidAt"].is_string());
+    assert!(paid["closedBy"].is_string());
+
+    // Mở ca: một ca mỗi quán; Nhân viên không thấy tiền hệ thống tính.
+    let (status, shift) = shop_post(&ctx, &staff, &shop, "shift/open", json!({ "openingCash": 500000 })).await;
+    assert_eq!(status, StatusCode::OK, "{shift}");
+    assert_eq!(shift["openingCash"], 500000);
+    assert!(shift["expectedCash"].is_null());
+    let (status, _) = shop_post(&ctx, &manager, &shop, "shift/open", json!({ "openingCash": 0 })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = shop_post(&ctx, &staff, &shop, "shift/open", json!({ "openingCash": -1 })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, seen) = shop_get(&ctx, &manager, &shop, "shift").await;
+    assert_eq!(seen["id"], shift["id"]);
+    assert_eq!(seen["expectedCash"], 500000);
+
+    // Tiền mặt: tổng lệch → 400, version cũ → 409, khách đưa 50.000 → thối 20.000.
+    let cash_order = takeaway_order(&ctx, &staff, &shop, &menu).await;
+    let (status, _) = order_action(
+        &ctx,
+        &staff,
+        &cash_order,
+        "pay",
+        json!({ "version": 1, "payments": [{ "method": "cash", "amount": 25000, "received": 50000 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = order_action(
+        &ctx,
+        &staff,
+        &cash_order,
+        "pay",
+        json!({ "version": 1, "payments": [
+            { "method": "cash", "amount": 30000, "received": 50000 },
+            { "method": "transfer", "amount": 1 }
+        ] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = order_action(
+        &ctx,
+        &staff,
+        &cash_order,
+        "pay",
+        json!({ "version": 0, "payments": [{ "method": "cash", "amount": 30000 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, cash_paid) = order_action(
+        &ctx,
+        &staff,
+        &cash_order,
+        "pay",
+        json!({ "version": 1, "payments": [{ "method": "cash", "amount": 30000, "received": 50000 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cash_paid}");
+    let p = &cash_paid["payments"][0];
+    assert_eq!(
+        (p["kind"].clone(), p["method"].clone()),
+        (json!("payment"), json!("cash"))
+    );
+    assert_eq!(
+        (p["amount"].clone(), p["received"].clone(), p["change"].clone()),
+        (json!(30000), json!(50000), json!(20000))
+    );
+    assert_eq!(p["shiftId"], shift["id"]);
+    // Trả lại đơn đã đóng → 409.
+    let (status, _) = order_action(
+        &ctx,
+        &staff,
+        &cash_paid,
+        "pay",
+        json!({ "version": cash_paid["version"], "payments": [{ "method": "cash", "amount": 30000 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Đơn tại bàn còn món chưa gửi → chặn; quán chuyển sang tại quầy → trả xong tự gửi bếp.
+    let (status, table_order) = open_order(
+        &ctx,
+        &staff,
+        &shop,
+        json!({ "type": "dine_in", "tableId": table,
+                "lines": [{ "itemId": menu.item, "variantId": menu.m, "optionIds": [menu.sugar] }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{table_order}");
+    let split = json!({ "version": 1, "payments": [
+        { "method": "cash", "amount": 10000 }, { "method": "transfer", "amount": 20000 }
+    ] });
+    let (status, body) = order_action(&ctx, &staff, &table_order, "pay", split.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = call(
+        &ctx.app,
+        Method::PATCH,
+        &format!("/api/shops/{shop}"),
+        Some(&a.owner_token),
+        Some(json!({ "serviceMode": "counter" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, table_paid) = order_action(&ctx, &staff, &table_order, "pay", split).await;
+    assert_eq!(status, StatusCode::OK, "{table_paid}");
+    assert_eq!(table_paid["lines"][0]["status"], "sent");
+    assert_eq!(table_paid["payments"].as_array().unwrap().len(), 2);
+
+    // In hoá đơn: lần đầu không phải in lại; lần hai có cờ + nhật ký. Đơn đang mở không in hoá đơn.
+    let (status, print) = order_action(&ctx, &staff, &cash_paid, "prints", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{print}");
+    assert_eq!(print, json!({ "receiptPrints": 1, "reprint": false }));
+    let (_, print) = order_action(&ctx, &staff, &cash_paid, "prints", json!({})).await;
+    assert_eq!(print, json!({ "receiptPrints": 2, "reprint": true }));
+    let (_, log) = call(
+        &ctx.app,
+        Method::GET,
+        "/api/audit-log?action=order.reprint",
+        Some(&a.owner_token),
+        None,
+    )
+    .await;
+    assert_eq!(log["items"][0]["changes"]["receiptPrints"], 2);
+    let open = takeaway_order(&ctx, &staff, &shop, &menu).await;
+    let (status, _) = order_action(&ctx, &staff, &open, "prints", json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Huỷ hoá đơn: Nhân viên 403, thiếu lý do 400, version cũ 409; hoàn tiền mặt theo khoản đã trả, trừ vào ca.
+    let void_body = json!({ "version": cash_paid["version"], "reason": "Khách đổi ý" });
+    let (status, _) = order_action(&ctx, &staff, &cash_paid, "void", void_body.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = order_action(
+        &ctx,
+        &manager,
+        &cash_paid,
+        "void",
+        json!({ "version": cash_paid["version"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = order_action(
+        &ctx,
+        &manager,
+        &cash_paid,
+        "void",
+        json!({ "version": 0, "reason": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = order_action(&ctx, &manager, &open, "void", json!({ "version": 1, "reason": "x" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, voided) = order_action(&ctx, &manager, &cash_paid, "void", void_body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{voided}");
+    assert_eq!(voided["status"], "voided");
+    assert_eq!(voided["cancelReason"], "Khách đổi ý");
+    let refund = &voided["payments"][1];
+    assert_eq!(
+        (refund["kind"].clone(), refund["method"].clone()),
+        (json!("refund"), json!("cash"))
+    );
+    assert_eq!(refund["amount"], 30000);
+    assert_eq!(refund["refundOf"], voided["payments"][0]["id"]);
+    assert_eq!(refund["shiftId"], shift["id"]);
+    let (status, _) = order_action(
+        &ctx,
+        &manager,
+        &voided,
+        "void",
+        json!({ "version": voided["version"], "reason": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, log) = call(
+        &ctx.app,
+        Method::GET,
+        "/api/audit-log?action=order.void",
+        Some(&a.owner_token),
+        None,
+    )
+    .await;
+    assert_eq!(log["items"][0]["changes"]["reason"], "Khách đổi ý");
+
+    // Hoá đơn trả ở ngày làm việc trước → không huỷ được.
+    let old = takeaway_order(&ctx, &staff, &shop, &menu).await;
+    let (status, old) = order_action(
+        &ctx,
+        &staff,
+        &old,
+        "pay",
+        json!({ "version": 1, "payments": [{ "method": "transfer", "amount": 30000 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{old}");
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    sqlx::query("UPDATE orders SET paid_at = paid_at - interval '2 days' WHERE id = $1")
+        .bind(old["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (status, body) = order_action(
+        &ctx,
+        &manager,
+        &old,
+        "void",
+        json!({ "version": old["version"], "reason": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // Lịch sử: Quản lý thấy cả đơn đóng trước khi mở ca; Nhân viên chỉ đơn đóng trong ca đang mở.
+    let ids = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (status, all) = shop_get(&ctx, &manager, &shop, "orders/history").await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(all.as_array().unwrap().len(), 4);
+    assert!(ids(&all).contains(&before_shift["id"].as_str().unwrap().to_owned()));
+    assert!(all.as_array().unwrap().iter().all(|o| o["status"] != "open"));
+    let (status, mine) = shop_get(&ctx, &staff, &shop, "orders/history").await;
+    assert_eq!(status, StatusCode::OK, "{mine}");
+    assert_eq!(mine.as_array().unwrap().len(), 3);
+    assert!(!ids(&mine).contains(&before_shift["id"].as_str().unwrap().to_owned()));
+    let before_path = format!("/api/orders/{}", before_shift["id"].as_str().unwrap());
+    let (status, _) = call(&ctx.app, Method::GET, &before_path, Some(&staff), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = order_action(&ctx, &staff, &before_shift, "prints", json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = call(
+        &ctx.app,
+        Method::GET,
+        &format!("/api/orders/{}", table_paid["id"].as_str().unwrap()),
+        Some(&staff),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = shop_get(&ctx, &manager, &shop, "orders/history?from=2026-12-02&to=2026-12-01").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = shop_get(&ctx, &manager, &shop, "orders/history?from=2026-01-01&to=2026-12-01").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Chốt ca: tính = 500.000 + tiền mặt thu (30.000 + 10.000) − hoàn (30.000) = 510.000; đếm 505.000 → thiếu 5.000.
+    let (status, closed) = shop_post(
+        &ctx,
+        &staff,
+        &shop,
+        "shift/close",
+        json!({ "countedCash": 505000, "note": "Thiếu tiền lẻ" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{closed}");
+    assert!(closed["closedAt"].is_string());
+    assert_eq!(closed["countedCash"], 505000);
+    assert!(closed["difference"].is_null());
+    let (status, _) = shop_get(&ctx, &staff, &shop, "shifts").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, shifts) = shop_get(&ctx, &manager, &shop, "shifts").await;
+    assert_eq!(status, StatusCode::OK, "{shifts}");
+    let s = &shifts[0];
+    assert_eq!(s["id"], shift["id"]);
+    assert_eq!(
+        (s["cashIn"].clone(), s["cashRefund"].clone()),
+        (json!(40000), json!(30000))
+    );
+    assert_eq!(s["transferIn"], 50000);
+    assert_eq!(
+        (s["expectedCash"].clone(), s["difference"].clone()),
+        (json!(510000), json!(-5000))
+    );
+    let (_, log) = call(
+        &ctx.app,
+        Method::GET,
+        "/api/audit-log?action=shift.close",
+        Some(&a.owner_token),
+        None,
+    )
+    .await;
+    assert_eq!(log["items"][0]["changes"]["difference"], -5000);
+
+    // Sau chốt ca: chưa có ca, chốt lại → 400; Nhân viên không còn thấy hoá đơn; mở ca mới được.
+    let (status, _) = shop_post(&ctx, &staff, &shop, "shift/close", json!({ "countedCash": 0 })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, mine) = shop_get(&ctx, &staff, &shop, "orders/history").await;
+    assert_eq!(mine, json!([]));
+    let (status, _) = shop_post(&ctx, &staff, &shop, "shift/open", json!({ "openingCash": 505000 })).await;
+    assert_eq!(status, StatusCode::OK);
+    // Hoàn tiền mặt cần ca đang mở: đơn mới trả tiền mặt, chốt ca, huỷ → 400.
+    let late = takeaway_order(&ctx, &staff, &shop, &menu).await;
+    let (status, late) = order_action(
+        &ctx,
+        &staff,
+        &late,
+        "pay",
+        json!({ "version": 1, "payments": [{ "method": "cash", "amount": 30000 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{late}");
+    assert_eq!(late["payments"][0]["change"], 0);
+    let (status, _) = shop_post(&ctx, &staff, &shop, "shift/close", json!({ "countedCash": 535000 })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = order_action(
+        &ctx,
+        &manager,
+        &late,
+        "void",
+        json!({ "version": late["version"], "reason": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn payments_are_isolated() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let b = new_tenant(&ctx).await;
+    let shop_a = first_shop(&ctx, &a).await;
+    let shop_b = first_shop(&ctx, &b).await;
+    let menu_a = seed_order_menu(&ctx, &a).await;
+    let (status, _) = shop_post(&ctx, &a.owner_token, &shop_a, "shift/open", json!({ "openingCash": 0 })).await;
+    assert_eq!(status, StatusCode::OK);
+    let order = takeaway_order(&ctx, &a.owner_token, &shop_a, &menu_a).await;
+    let (status, paid) = order_action(
+        &ctx,
+        &a.owner_token,
+        &order,
+        "pay",
+        json!({ "version": 1, "payments": [{ "method": "cash", "amount": 30000 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{paid}");
+
+    // B không thấy / thao tác được ca, đơn, hoá đơn của A.
+    let bt = b.owner_token.as_str();
+    for path in ["shift", "shifts", "orders/history"] {
+        let (status, _) = shop_get(&ctx, bt, &shop_a, path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    for path in ["shift/open", "shift/close"] {
+        let (status, _) = shop_post(&ctx, bt, &shop_a, path, json!({ "openingCash": 0, "countedCash": 0 })).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    for action in ["pay", "void", "prints"] {
+        let (status, _) = order_action(
+            &ctx,
+            bt,
+            &paid,
+            action,
+            json!({ "version": paid["version"], "reason": "x", "payments": [] }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{action}");
+    }
+    // Quán B không có ca: ca của A không dùng được.
+    let (_, shift_b) = shop_get(&ctx, bt, &shop_b, "shift").await;
+    assert_eq!(shift_b, Value::Null);
+
+    // Ở mức DB: transaction của B không thấy / sửa / ghi dòng của A ở 2 bảng mới.
+    let mut tx = db::tenant_tx(&ctx.pool, b.id).await.unwrap();
+    for table in ["cash_shifts", "payments"] {
+        let seen: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(seen, 0, "{table}");
+        let updated = sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {table} SET tenant_id = tenant_id")))
+            .execute(&mut *tx)
+            .await
+            .unwrap()
+            .rows_affected();
+        assert_eq!(updated, 0, "{table}");
+    }
+    let denied = sqlx::query(
+        "INSERT INTO cash_shifts (id, tenant_id, shop_id, opened_by, opening_cash) \
+         SELECT $1, $2, $3, opened_by, 0 FROM cash_shifts LIMIT 1",
+    )
+    .bind(Uuid::new_v4())
+    .bind(a.id)
+    .bind(shop_a.parse::<Uuid>().unwrap())
+    .execute(&mut *tx)
+    .await;
+    // Không thấy dòng nào để chép → không ghi; ghi thẳng dòng tenant A → RLS chặn.
+    assert_eq!(denied.unwrap().rows_affected(), 0);
+    let denied = sqlx::query(
+        "INSERT INTO cash_shifts (id, tenant_id, shop_id, opened_by, opening_cash) VALUES ($1, $2, $3, $4, 0)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(a.id)
+    .bind(shop_a.parse::<Uuid>().unwrap())
+    .bind(Uuid::new_v4())
+    .execute(&mut *tx)
+    .await;
+    assert!(denied.is_err());
+    tx.rollback().await.unwrap();
+}

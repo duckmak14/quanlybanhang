@@ -368,4 +368,79 @@ export type Order = {
   closedAt: string | null;
   paidAt: string | null;
   lines: OrderLine[];
+  /** Số lần đã in hoá đơn (T3); lần thứ hai trở đi in kèm "IN LẠI". */
+  receiptPrints: number;
+  /** Khoản thanh toán / hoàn tiền (T3), theo thứ tự ghi. */
+  payments: Payment[];
+  /** Còn phải trả: đơn mở = tổng − đã trả + đã hoàn; đơn đã đóng = 0. */
+  amountDue: number;
+};
+
+// ----------------------------------------------------------------------
+// Thanh toán + ca thu ngân (docs/plans/orders.md, T3).
+
+export type PaymentMethod = 'cash' | 'transfer' | 'delivery_app';
+
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  cash: 'Tiền mặt',
+  transfer: 'Chuyển khoản',
+  delivery_app: 'App giao hàng',
+};
+
+/** `refund`: sinh khi huỷ hoá đơn, cùng phương thức với khoản đã trả (`refundOf`). */
+export type PaymentKind = 'payment' | 'refund';
+
+export type Payment = {
+  id: string;
+  orderId: string;
+  /** Ca đang mở lúc ghi; bắt buộc với tiền mặt. */
+  shiftId: string | null;
+  kind: PaymentKind;
+  method: PaymentMethod;
+  amount: number;
+  /** Tiền mặt: tiền khách đưa và tiền thối (server tính). */
+  received: number | null;
+  change: number | null;
+  refundOf: string | null;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+};
+
+/** Một khoản khi thanh toán. `received` chỉ cho tiền mặt (mặc định = `amount`); `delivery_app` chỉ đơn giao hàng. */
+export type PaymentInput = {
+  method: PaymentMethod;
+  amount: number;
+  received?: number;
+};
+
+/** Kết quả ghi một lần in hoá đơn. */
+export type ReceiptPrint = {
+  receiptPrints: number;
+  reprint: boolean;
+};
+
+/** Ca thu ngân. Các trường tiền hệ thống tính / tổng thu / chênh lệch: `null` với Nhân viên. */
+export type CashShift = {
+  id: string;
+  shopId: string;
+  openedBy: string;
+  openedByName: string;
+  openedAt: string;
+  openingCash: number;
+  closedBy: string | null;
+  closedByName: string | null;
+  closedAt: string | null;
+  countedCash: number | null;
+  note: string | null;
+  /** Ca đã chốt: số ghi lúc chốt; ca đang mở: tính tới hiện tại. */
+  expectedCash: number | null;
+  /** Đếm được − hệ thống tính (âm: thiếu). */
+  difference: number | null;
+  cashIn: number | null;
+  cashRefund: number | null;
+  transferIn: number | null;
+  transferRefund: number | null;
+  deliveryAppIn: number | null;
+  deliveryAppRefund: number | null;
 };

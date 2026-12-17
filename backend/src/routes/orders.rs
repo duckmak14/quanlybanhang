@@ -1,5 +1,5 @@
 //! Đơn hàng (docs/plans/orders.md, việc T2): tạo đơn, thêm / sửa / xoá món chưa gửi, gửi bếp, huỷ món đã gửi, giảm giá,
-//! chuyển bàn, huỷ đơn. Thanh toán / ca thu ngân là T3, màn bếp là T4.
+//! chuyển bàn, huỷ đơn. Thanh toán / ca thu ngân (T3) ở `payments.rs`, màn bếp là T4.
 //!
 //! - Quyền theo quán qua `require_shop`; mọi người ở quán gọi món. Huỷ món đã gửi, giảm giá, huỷ đơn có món đã gửi:
 //!   Quản lý trở lên, bắt buộc lý do (Q25, Q26), có ghi `audit_log`.
@@ -23,10 +23,10 @@ use sqlx::FromRow;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-const STALE: &str = "Đơn đã được sửa ở máy khác. Tải lại đơn rồi thử lại.";
+pub(crate) const STALE: &str = "Đơn đã được sửa ở máy khác. Tải lại đơn rồi thử lại.";
 const CLOSED: &str = "Đơn đã đóng, không sửa được nữa.";
 const TABLE_BUSY: &str = "Bàn này đang có đơn mở. Chỉ chọn được bàn trống.";
-const NOT_FOUND: &str = "Không tìm thấy đơn.";
+pub(crate) const NOT_FOUND: &str = "Không tìm thấy đơn.";
 const LINE_NOT_FOUND: &str = "Không tìm thấy món trong đơn.";
 /// Số dòng tối đa thêm trong một lần gọi.
 const MAX_LINES_PER_CALL: usize = 50;
@@ -110,14 +110,42 @@ pub struct OrderDto {
     pub updated_at: DateTime<Utc>,
     pub closed_at: Option<DateTime<Utc>>,
     pub paid_at: Option<DateTime<Utc>>,
+    /// Số lần đã in hoá đơn (Q29).
+    pub receipt_prints: i32,
     #[sqlx(skip)]
     pub lines: Vec<OrderLineDto>,
+    /// Khoản thanh toán / hoàn tiền (T3), theo thứ tự ghi.
+    #[sqlx(skip)]
+    pub payments: Vec<PaymentDto>,
+    /// Số tiền còn phải trả: đơn mở = tổng − Σ đã trả + Σ đã hoàn; đơn đã đóng = 0.
+    #[sqlx(skip)]
+    pub amount_due: i64,
 }
 
-const SELECT_ORDER: &str = "SELECT o.id, o.shop_id, o.business_date, o.number, o.code, o.type, o.table_id, \
-      t.name AS table_name, o.channel, o.channel_ref, o.customer_note, o.status, o.version, o.subtotal, \
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentDto {
+    pub id: Uuid,
+    pub order_id: Uuid,
+    pub shift_id: Option<Uuid>,
+    /// `payment` | `refund`.
+    pub kind: String,
+    /// `cash` | `transfer` | `delivery_app`.
+    pub method: String,
+    pub amount: i64,
+    pub received: Option<i64>,
+    pub change: Option<i64>,
+    pub refund_of: Option<Uuid>,
+    pub created_by: Uuid,
+    pub created_by_name: String,
+    pub created_at: DateTime<Utc>,
+}
+
+pub(crate) const SELECT_ORDER: &str = "SELECT o.id, o.shop_id, o.business_date, o.number, o.code, o.type, \
+      o.table_id, t.name AS table_name, o.channel, o.channel_ref, o.customer_note, o.status, o.version, o.subtotal, \
       o.discount_kind, o.discount_value, o.discount_amount, o.discount_reason, o.total, o.cancel_reason, \
-      o.opened_by, u.display_name AS opened_by_name, o.closed_by, o.created_at, o.updated_at, o.closed_at, o.paid_at \
+      o.opened_by, u.display_name AS opened_by_name, o.closed_by, o.created_at, o.updated_at, o.closed_at, o.paid_at, \
+      o.receipt_prints \
     FROM orders o \
     JOIN users u ON u.id = o.opened_by \
     LEFT JOIN dining_tables t ON t.id = o.table_id";
@@ -127,7 +155,8 @@ const SELECT_LINE: &str = "SELECT id, order_id, item_id, variant_id, station_id,
       sent_at, done_at, void_reason, voided_by, voided_at, created_by, created_at \
     FROM order_lines";
 
-async fn attach_lines(tx: &mut Tx, orders: &mut [OrderDto]) -> AppResult<()> {
+/// Gắn món, khoản thanh toán và tính số tiền còn phải trả.
+pub(crate) async fn attach_details(tx: &mut Tx, orders: &mut [OrderDto]) -> AppResult<()> {
     let ids: Vec<Uuid> = orders.iter().map(|o| o.id).collect();
     let lines: Vec<OrderLineDto> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{SELECT_LINE} WHERE order_id = ANY($1) ORDER BY created_at, id"
@@ -139,20 +168,44 @@ async fn attach_lines(tx: &mut Tx, orders: &mut [OrderDto]) -> AppResult<()> {
     for line in lines {
         by_order.entry(line.order_id).or_default().push(line);
     }
+    let payments: Vec<PaymentDto> = sqlx::query_as(
+        "SELECT p.id, p.order_id, p.shift_id, p.kind, p.method, p.amount, p.received, p.change, p.refund_of, \
+           p.created_by, u.display_name AS created_by_name, p.created_at \
+         FROM payments p JOIN users u ON u.id = p.created_by \
+         WHERE p.order_id = ANY($1) ORDER BY p.created_at, p.id",
+    )
+    .bind(&ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut payments_by_order: HashMap<Uuid, Vec<PaymentDto>> = HashMap::new();
+    for p in payments {
+        payments_by_order.entry(p.order_id).or_default().push(p);
+    }
     for order in orders {
         order.lines = by_order.remove(&order.id).unwrap_or_default();
+        order.payments = payments_by_order.remove(&order.id).unwrap_or_default();
+        order.amount_due = if order.status == "open" {
+            let net: i64 = order
+                .payments
+                .iter()
+                .map(|p| if p.kind == "refund" { -p.amount } else { p.amount })
+                .sum();
+            order.total - net
+        } else {
+            0
+        };
     }
     Ok(())
 }
 
-async fn fetch_order(tx: &mut Tx, id: Uuid) -> AppResult<OrderDto> {
+pub(crate) async fn fetch_order(tx: &mut Tx, id: Uuid) -> AppResult<OrderDto> {
     let order: OrderDto = sqlx::query_as(sqlx::AssertSqlSafe(format!("{SELECT_ORDER} WHERE o.id = $1")))
         .bind(id)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| AppError::NotFound(NOT_FOUND.to_owned()))?;
     let mut orders = [order];
-    attach_lines(tx, &mut orders).await?;
+    attach_details(tx, &mut orders).await?;
     let [order] = orders;
     Ok(order)
 }
@@ -160,7 +213,7 @@ async fn fetch_order(tx: &mut Tx, id: Uuid) -> AppResult<OrderDto> {
 // ----------------------------------------------------------------------
 // Kiểm đầu vào (hàm thuần).
 
-fn is_manager(current: &CurrentUser) -> bool {
+pub(crate) fn is_manager(current: &CurrentUser) -> bool {
     current.role != STAFF
 }
 
@@ -185,7 +238,7 @@ fn normalize_note(note: Option<&str>) -> AppResult<Option<String>> {
 }
 
 /// Lý do huỷ / giảm giá: ≤ 200 ký tự; `required` mà trống → 400.
-fn normalize_reason(reason: Option<&str>, required: bool) -> AppResult<Option<String>> {
+pub(crate) fn normalize_reason(reason: Option<&str>, required: bool) -> AppResult<Option<String>> {
     let reason = optional_text(reason, 200, "Lý do tối đa 200 ký tự.")?;
     if required && reason.is_none() {
         return Err(bad("Cần nhập lý do."));
@@ -431,21 +484,22 @@ async fn recalc_order(tx: &mut Tx, order_id: Uuid) -> AppResult<()> {
 // Khoá đơn để sửa.
 
 #[derive(FromRow)]
-struct OrderHead {
-    id: Uuid,
-    shop_id: Uuid,
-    code: String,
+pub(crate) struct OrderHead {
+    pub id: Uuid,
+    pub shop_id: Uuid,
+    pub code: String,
     #[sqlx(rename = "type")]
-    order_type: String,
-    table_id: Option<Uuid>,
-    status: String,
-    version: i32,
+    pub order_type: String,
+    pub table_id: Option<Uuid>,
+    pub status: String,
+    pub version: i32,
+    pub closed_at: Option<DateTime<Utc>>,
 }
 
-async fn head(tx: &mut Tx, id: Uuid, lock: bool) -> AppResult<OrderHead> {
+pub(crate) async fn head(tx: &mut Tx, id: Uuid, lock: bool) -> AppResult<OrderHead> {
     let lock = if lock { " FOR UPDATE" } else { "" };
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT id, shop_id, code, type, table_id, status, version FROM orders WHERE id = $1{lock}"
+        "SELECT id, shop_id, code, type, table_id, status, version, closed_at FROM orders WHERE id = $1{lock}"
     )))
     .bind(id)
     .fetch_optional(&mut **tx)
@@ -454,7 +508,12 @@ async fn head(tx: &mut Tx, id: Uuid, lock: bool) -> AppResult<OrderHead> {
 }
 
 /// Khoá đơn đang mở của quán người dùng được làm việc, kiểm `version`. Trả (đơn, tên quán).
-async fn lock_open(tx: &mut Tx, current: &CurrentUser, id: Uuid, version: i32) -> AppResult<(OrderHead, String)> {
+pub(crate) async fn lock_open(
+    tx: &mut Tx,
+    current: &CurrentUser,
+    id: Uuid,
+    version: i32,
+) -> AppResult<(OrderHead, String)> {
     let order = head(tx, id, true).await?;
     let shop_name = require_shop(tx, current, order.shop_id, ShopAccess::Work).await?;
     if order.status != "open" {
@@ -509,7 +568,7 @@ async fn check_table(tx: &mut Tx, shop_id: Uuid, table_id: Uuid) -> AppResult<St
     Ok(name)
 }
 
-fn order_entry(current: &CurrentUser, action: &'static str, order: &OrderHead, shop_name: &str) -> Entry {
+pub(crate) fn order_entry(current: &CurrentUser, action: &'static str, order: &OrderHead, shop_name: &str) -> Entry {
     Entry::user(
         current,
         action,
@@ -545,12 +604,12 @@ pub async fn list(
     .bind(shop_id)
     .fetch_all(&mut *tx)
     .await?;
-    attach_lines(&mut tx, &mut orders).await?;
+    attach_details(&mut tx, &mut orders).await?;
     tx.commit().await?;
     Ok(Json(orders))
 }
 
-/// Đơn đang mở: mọi người ở quán. Đơn đã đóng: Quản lý trở lên (lịch sử hoá đơn của Nhân viên theo ca là T3).
+/// Đơn đang mở: mọi người ở quán. Đơn đã đóng (Q32): Quản lý trở lên; Nhân viên chỉ đơn đóng trong ca đang mở.
 pub async fn get_order(
     current: CurrentUser,
     State(state): State<AppState>,
@@ -559,9 +618,7 @@ pub async fn get_order(
     let mut tx = db::tenant_tx(&state.pool, current.tenant_id).await?;
     let order = head(&mut tx, id, false).await?;
     require_shop(&mut tx, &current, order.shop_id, ShopAccess::Work).await?;
-    if order.status != "open" && !is_manager(&current) {
-        return Err(AppError::Forbidden);
-    }
+    crate::routes::payments::check_can_view(&mut tx, &current, &order).await?;
     let dto = fetch_order(&mut tx, id).await?;
     tx.commit().await?;
     Ok(Json(dto))

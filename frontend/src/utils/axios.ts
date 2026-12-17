@@ -120,6 +120,20 @@ export const endpoints = {
     discount: (id: string) => `/api/orders/${id}/discount`,
     move: (id: string) => `/api/orders/${id}/move`,
     cancel: (id: string) => `/api/orders/${id}/cancel`,
+    pay: (id: string) => `/api/orders/${id}/pay`,
+    /** Huỷ hoá đơn đã trả (hoàn tiền). */
+    void: (id: string) => `/api/orders/${id}/void`,
+    prints: (id: string) => `/api/orders/${id}/prints`,
+    /** Lịch sử hoá đơn (`?from=&to=` ngày làm việc, Quản lý trở lên). */
+    history: (shopId: string) => `/api/shops/${shopId}/orders/history`,
+  },
+  shifts: {
+    /** Ca đang mở của quán (`null` nếu chưa mở). */
+    current: (shopId: string) => `/api/shops/${shopId}/shift`,
+    open: (shopId: string) => `/api/shops/${shopId}/shift/open`,
+    close: (shopId: string) => `/api/shops/${shopId}/shift/close`,
+    /** Danh sách ca (`?from=&to=`), Quản lý trở lên. */
+    list: (shopId: string) => `/api/shops/${shopId}/shifts`,
   },
   platform: {
     login: '/api/platform/auth/login',

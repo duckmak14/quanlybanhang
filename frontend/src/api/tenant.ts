@@ -15,6 +15,7 @@ import type {
   MenuItem,
   OrderType,
   UserAdmin,
+  CashShift,
   AuditEntry,
   ShopTables,
   OptionGroup,
@@ -22,6 +23,8 @@ import type {
   ServiceMode,
   DiscountKind,
   MenuCategory,
+  PaymentInput,
+  ReceiptPrint,
   DeliveryChannel,
   WithTemporaryPassword,
 } from 'src/types/api';
@@ -402,5 +405,68 @@ export async function moveOrder(id: string, version: number, tableId: string) {
 /** Huỷ đơn chưa trả. Có món đã gửi: Quản lý trở lên, bắt buộc lý do. */
 export async function cancelOrder(id: string, version: number, reason?: string) {
   const res = await axios.post<Order>(endpoints.orders.cancel(id), { version, reason });
+  return res.data;
+}
+
+// ----------------------------------------------------------------------
+// Thanh toán + ca thu ngân (T3).
+
+/** Thanh toán đơn đang mở: tổng các khoản phải bằng đúng `amountDue`. Tiền mặt cần ca đang mở. */
+export async function payOrder(id: string, version: number, payments: PaymentInput[]) {
+  const res = await axios.post<Order>(endpoints.orders.pay(id), { version, payments });
+  return res.data;
+}
+
+/** Huỷ hoá đơn đã trả trong ngày làm việc: Quản lý trở lên, bắt buộc lý do; hoàn theo đúng phương thức. */
+export async function voidPaidOrder(id: string, version: number, reason: string) {
+  const res = await axios.post<Order>(endpoints.orders.void(id), { version, reason });
+  return res.data;
+}
+
+/** Ghi một lần in hoá đơn; `reprint` → in kèm "IN LẠI". */
+export async function recordReceiptPrint(id: string) {
+  const res = await axios.post<ReceiptPrint>(endpoints.orders.prints(id), {});
+  return res.data;
+}
+
+/**
+ * Lịch sử hoá đơn của quán (đơn đã đóng). Quản lý trở lên: theo khoảng ngày làm việc `yyyy-mm-dd` (mặc định hôm nay,
+ * tối đa 31 ngày). Nhân viên: đơn đóng trong ca đang mở (bỏ qua khoảng ngày).
+ */
+export function useOrderHistory(shopId: string | null, range: { from?: string; to?: string } = {}) {
+  const { data, error, isLoading, mutate } = useSWR<Order[]>(
+    shopId ? withQuery(endpoints.orders.history(shopId), range) : null,
+    fetcher
+  );
+  return { orders: data ?? [], error, isLoading, mutate };
+}
+
+/** Ca đang mở của quán (`null` nếu chưa mở). */
+export function useCurrentShift(shopId: string | null) {
+  const { data, error, isLoading, mutate } = useSWR<CashShift | null>(
+    shopId ? endpoints.shifts.current(shopId) : null,
+    fetcher
+  );
+  return { shift: data ?? null, error, isLoading, mutate };
+}
+
+/** Danh sách ca theo ngày làm việc lúc mở (Quản lý trở lên). */
+export function useShifts(shopId: string | null, range: { from?: string; to?: string } = {}) {
+  const { data, error, isLoading, mutate } = useSWR<CashShift[]>(
+    shopId ? withQuery(endpoints.shifts.list(shopId), range) : null,
+    fetcher
+  );
+  return { shifts: data ?? [], error, isLoading, mutate };
+}
+
+/** Mở ca (một ca mở mỗi quán; đang có ca → 409). */
+export async function openShift(shopId: string, openingCash: number) {
+  const res = await axios.post<CashShift>(endpoints.shifts.open(shopId), { openingCash });
+  return res.data;
+}
+
+/** Chốt ca: nhập tiền đếm được; hệ thống ghi chênh lệch, không chặn. */
+export async function closeShift(shopId: string, countedCash: number, note?: string) {
+  const res = await axios.post<CashShift>(endpoints.shifts.close(shopId), { countedCash, note });
   return res.data;
 }

@@ -2,6 +2,7 @@ mod audit_log;
 mod auth;
 mod menu;
 mod orders;
+mod payments;
 mod platform;
 mod shops;
 mod stations;
@@ -68,6 +69,15 @@ fn api() -> Router<AppState> {
         .route("/orders/{id}/discount", post(orders::discount))
         .route("/orders/{id}/move", post(orders::move_table))
         .route("/orders/{id}/cancel", post(orders::cancel))
+        // Thanh toán, ca thu ngân, in, lịch sử hoá đơn.
+        .route("/shops/{id}/orders/history", get(payments::history))
+        .route("/shops/{id}/shift", get(payments::current_shift))
+        .route("/shops/{id}/shift/open", post(payments::open_shift))
+        .route("/shops/{id}/shift/close", post(payments::close_shift))
+        .route("/shops/{id}/shifts", get(payments::list_shifts))
+        .route("/orders/{id}/pay", post(payments::pay))
+        .route("/orders/{id}/void", post(payments::void_order))
+        .route("/orders/{id}/prints", post(payments::print_receipt))
         .route("/audit-log", get(audit_log::list))
         // Nền tảng.
         .route("/platform/auth/login", post(platform::login))

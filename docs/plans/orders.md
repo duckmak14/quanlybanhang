@@ -86,6 +86,28 @@ Chi tiết T2 đã làm (migration `20261220000000_orders.sql`, `routes/orders.r
 - Nhật ký: `order.line_void`, `order.discount`, `order.move`, `order.cancel` (huỷ đơn luôn ghi). Không ghi tạo đơn /
   thêm món. Lỗi: version lệch hoặc đơn đã đóng → 409; thiếu quyền → 403; đơn của quán không được gán → 404.
 
+Chi tiết T3 đã làm (migration `20261221000000_payments.sql`, `routes/payments.rs`), các việc sau dựa vào:
+- `orders` thêm `receipt_prints` và `UNIQUE (tenant_id, shop_id, id)`; `payments` có thêm `shop_id` (khoá ngoại tới đơn
+  và ca cùng quán) và `refund_of` (khoản hoàn trỏ khoản đã trả, mỗi khoản hoàn tối đa một lần).
+- Thanh toán là **một lần, trả đủ**: tổng các khoản = đúng `amountDue` (= `total` của đơn mở), tối đa 10 khoản, mỗi khoản
+  1 đ – 1.000 tỷ đ. Đơn không còn món (trừ món huỷ) → 400. Đơn 0 đ (giảm 100%) trả với danh sách khoản rỗng.
+- Tiền mặt: `received` tuỳ chọn, mặc định = `amount` (thối 0); ít hơn `amount` → 400; phương thức khác không nhận
+  `received`. `delivery_app` chỉ cho đơn `delivery`. Mọi khoản ghi `shift_id` của ca đang mở nếu có (để báo cáo theo ca);
+  tiền mặt không có ca → 400.
+- Còn món `new`: đơn có bàn và quán không ở chế độ `counter` → 400; đơn không bàn, hoặc quán `counter` → trả xong tự gửi.
+- Ca: `GET …/shift` trả ca đang mở hoặc `null`. Nhân viên không thấy `expectedCash`, `difference`, tổng thu / hoàn (nhận
+  `null`, kể cả ở kết quả chốt ca của chính mình — đếm "mù"). Ca có tổng theo phương thức: `cashIn`, `cashRefund`,
+  `transferIn`, `transferRefund`, `deliveryAppIn`, `deliveryAppRefund`. Tiền đầu ca / đếm được 0 – 1.000 tỷ đ, ghi chú
+  chốt ca ≤ 200 ký tự. Chốt khi chưa có ca → 400. Khoá: ghi khoản tiền giữ `FOR SHARE` trên ca, chốt ca `FOR UPDATE`.
+- Huỷ hoá đơn: chỉ đơn `paid` (đơn mở → 400, đã huỷ → 409); "trong ngày làm việc" = `business_date(paid_at)` bằng hôm
+  nay. Lý do lưu ở `cancel_reason`; ai / lúc nào huỷ xem ở nhật ký `order.void`. Hoàn chuyển khoản / app không cần ca.
+- In: `POST …/prints` chỉ cho đơn `paid` (phiếu tạm tính của đơn mở không ghi), không đổi `version`; trả
+  `{ receiptPrints, reprint }`. Ai xem được đơn thì in được.
+- Xem đơn đã đóng (`GET /api/orders/{id}`, in): Nhân viên chỉ khi đơn đóng (`closed_at`) từ lúc mở ca đang mở.
+  Lịch sử Quản lý+: lọc theo `business_date` của đơn, `from` / `to` mặc định hôm nay, tối đa 31 ngày; trả kèm món và
+  khoản. `GET …/shifts` lọc theo ngày làm việc lúc mở ca, cùng giới hạn.
+- Nhật ký: `shift.open`, `shift.close` (kèm tính / đếm / chênh lệch), `order.void`, `order.reprint`. Không ghi thanh toán.
+
 ### 2.2 Bảng mới
 | Bảng | Việc | Cột chính / ràng buộc |
 |---|---|---|
