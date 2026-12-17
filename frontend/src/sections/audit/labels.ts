@@ -14,6 +14,9 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   'auth.change_password': 'Đổi mật khẩu',
   'tenant.create': 'Tạo cửa hàng',
   'tenant.update': 'Sửa cửa hàng',
+  'tenant.update_settings': 'Sửa cài đặt cửa hàng',
+  'station.create': 'Tạo trạm',
+  'station.update': 'Sửa trạm',
   'platform.view_users': 'Hỗ trợ: xem danh sách tài khoản',
   'menu_category.create': 'Tạo danh mục',
   'menu_category.update': 'Sửa danh mục',
@@ -46,6 +49,7 @@ export const AUDIT_TARGET_TYPES: Record<string, string> = {
   shop_item: 'Món ở quán',
   area: 'Khu vực',
   table: 'Bàn',
+  station: 'Trạm',
 };
 
 const LOGIN_FAILED_REASONS: Record<string, string> = {
@@ -83,6 +87,14 @@ const FIELD_LABELS: Record<string, string> = {
   soldOut: 'Hết hôm nay',
   areaId: 'Khu vực',
   seats: 'Số ghế',
+  code: 'Mã',
+  receiptFooter: 'Lời chào cuối hoá đơn',
+  bankBin: 'Mã ngân hàng (BIN)',
+  bankAccountNo: 'Số tài khoản',
+  bankAccountName: 'Chủ tài khoản',
+  serviceMode: 'Chế độ phục vụ',
+  stationId: 'Trạm',
+  dayStartHour: 'Mốc đổi ngày (giờ)',
 };
 
 export const auditActionLabel = (action: string) => AUDIT_ACTIONS[action] ?? action;

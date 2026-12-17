@@ -82,6 +82,12 @@ export const endpoints = {
     list: '/api/shops',
     details: (id: string) => `/api/shops/${id}`,
   },
+  /** Cài đặt của cửa hàng đang đăng nhập (Chủ quán). */
+  tenant: '/api/tenant',
+  stations: {
+    list: '/api/stations',
+    details: (id: string) => `/api/stations/${id}`,
+  },
   menu: {
     root: '/api/menu',
     categories: '/api/menu/categories',

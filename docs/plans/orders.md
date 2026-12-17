@@ -56,6 +56,15 @@ giá theo kênh / theo quán; khuyến mãi tự động; danh bạ khách; gán
   cũng tạo hai trạm này. `menu_categories.station_id NOT NULL` (danh mục có sẵn gán "Bar").
 - `dining_tables`: thêm `UNIQUE (tenant_id, shop_id, id)` để đơn trỏ bàn cùng quán.
 
+Chi tiết T1 đã làm (migration `20261219000000_orders_foundation.sql`), các việc sau dựa vào:
+- Danh mục tạo không gửi `stationId` → trạm đang dùng đứng đầu (theo `sort_order`); sửa không gửi → giữ nguyên.
+  Chỉ gán được trạm đang dùng. Không ngừng được trạm còn danh mục đang dùng trỏ tới (400).
+- Mã quán tự cấp: `Q<n>` nhỏ nhất chưa dùng trong cửa hàng; nhập tay được viết hoa, trùng → 409.
+- Tài khoản nhận tiền: có cả `bankBin` (6 số) và `bankAccountNo` (4–19 chữ / số), hoặc không có gì.
+  Lời chào hoá đơn ≤ 200 ký tự. `PATCH /api/shops/{id}`: chuỗi rỗng ở trường tuỳ chọn là xoá.
+- `business_date(ts)` trả NULL ngoài transaction đã đặt cửa hàng. Nhật ký: `station.create` / `station.update`,
+  `tenant.update_settings`.
+
 ### 2.2 Bảng mới
 | Bảng | Việc | Cột chính / ràng buộc |
 |---|---|---|

@@ -31,6 +31,19 @@ pub struct TenantDto {
     pub status: String,
     pub expires_at: Option<DateTime<Utc>>,
     pub timezone: String,
+    /// Mốc đổi ngày làm việc (giờ địa phương): trước giờ này vẫn tính là ngày hôm trước.
+    pub day_start_hour: i16,
+}
+
+pub async fn fetch_tenant(tx: &mut Tx, tenant_id: Uuid) -> AppResult<TenantDto> {
+    Ok(
+        sqlx::query_as(
+            "SELECT id, code, name, status, expires_at, timezone, day_start_hour FROM tenants WHERE id = $1",
+        )
+        .bind(tenant_id)
+        .fetch_one(&mut **tx)
+        .await?,
+    )
 }
 
 #[derive(Serialize, FromRow)]
@@ -95,11 +108,7 @@ async fn me_dto(tx: &mut Tx, tenant_id: Uuid, user_id: Uuid) -> AppResult<MeDto>
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| AppError::Unauthorized("Tài khoản không còn tồn tại.".to_owned()))?;
-    let tenant: TenantDto =
-        sqlx::query_as("SELECT id, code, name, status, expires_at, timezone FROM tenants WHERE id = $1")
-            .bind(tenant_id)
-            .fetch_one(&mut **tx)
-            .await?;
+    let tenant = fetch_tenant(tx, tenant_id).await?;
     let shops = visible_shops(tx, u.id, &u.role).await?;
     Ok(MeDto {
         id: u.id,

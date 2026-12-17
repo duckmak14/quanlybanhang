@@ -7,6 +7,8 @@ import type {
   Menu,
   Page,
   Shop,
+  Tenant,
+  Station,
   UserRole,
   ShopItem,
   MenuItem,
@@ -15,6 +17,7 @@ import type {
   ShopTables,
   OptionGroup,
   DiningTable,
+  ServiceMode,
   MenuCategory,
   WithTemporaryPassword,
 } from 'src/types/api';
@@ -87,16 +90,50 @@ export function useShops() {
   return { shops: data ?? [], isLoading, mutate };
 }
 
-export type ShopInput = { name: string; address: string };
+export type ShopInput = {
+  name: string;
+  /** Tạo quán: chuỗi rỗng → server tự cấp mã kế tiếp (Q1, Q2…). */
+  code: string;
+  address: string;
+  phone: string;
+  receiptFooter: string;
+  bankBin: string;
+  bankAccountNo: string;
+  bankAccountName: string;
+  serviceMode: ServiceMode;
+};
 
-export async function createShop(input: ShopInput) {
-  const res = await axios.post<Shop>(endpoints.shops.list, input);
+/** Trường thiếu / chuỗi rỗng không gửi lên. */
+export async function createShop(input: Partial<ShopInput>) {
+  const body = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== ''));
+  const res = await axios.post<Shop>(endpoints.shops.list, body);
   return res.data;
 }
 
-/** Chuỗi rỗng ở `address`: xoá. */
+/** Trường thiếu: giữ nguyên; chuỗi rỗng ở trường tuỳ chọn: xoá. */
 export async function updateShop(id: string, input: Partial<ShopInput>) {
   const res = await axios.patch<Shop>(endpoints.shops.details(id), input);
+  return res.data;
+}
+
+// ----------------------------------------------------------------------
+// Cài đặt cửa hàng, trạm (sửa: Chủ quán; trạm: mọi người xem).
+
+/** Đổi mốc đổi ngày làm việc; trả cửa hàng sau khi sửa. */
+export async function updateTenantSettings(input: { dayStartHour: number }) {
+  const res = await axios.patch<Tenant>(endpoints.tenant, input);
+  return res.data;
+}
+
+export function useStations() {
+  const { data, isLoading, mutate } = useSWR<Station[]>(endpoints.stations.list, fetcher);
+  return { stations: data ?? [], isLoading, mutate };
+}
+
+export async function saveStation(id: string | null, input: { name: string; active?: boolean }) {
+  const res = id
+    ? await axios.put<Station>(endpoints.stations.details(id), input)
+    : await axios.post<Station>(endpoints.stations.list, input);
   return res.data;
 }
 
@@ -133,7 +170,8 @@ export function useMenu(enabled: boolean) {
   return { menu: data, isLoading, mutate };
 }
 
-export type CategoryInput = { name: string; active?: boolean };
+/** `stationId` thiếu: tạo → trạm đang dùng đứng đầu; sửa → giữ nguyên. */
+export type CategoryInput = { name: string; active?: boolean; stationId?: string };
 
 export async function saveCategory(id: string | null, input: CategoryInput) {
   const res = id

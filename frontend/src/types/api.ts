@@ -28,11 +28,38 @@ export type Tenant = {
   status: TenantStatus;
   expiresAt: string | null;
   timezone: string;
+  /** Mốc đổi ngày làm việc (giờ địa phương, 0–12): trước giờ này vẫn tính là ngày hôm trước. */
+  dayStartHour: number;
 };
 
 export type ShopRef = { id: string; name: string };
 
-export type Shop = ShopRef & { address: string | null; createdAt: string };
+/** Chế độ phục vụ của quán. */
+export type ServiceMode = 'table' | 'counter' | 'both';
+
+export const SERVICE_MODE_LABELS: Record<ServiceMode, string> = {
+  table: 'Tại bàn',
+  counter: 'Tại quầy',
+  both: 'Tại bàn và tại quầy',
+};
+
+export type Shop = ShopRef & {
+  /** Mã quán ngắn (1–6 ký tự A-Z0-9), đứng đầu mã đơn. */
+  code: string;
+  address: string | null;
+  phone: string | null;
+  /** Lời chào cuối hoá đơn. */
+  receiptFooter: string | null;
+  /** Tài khoản nhận chuyển khoản (VietQR): mã BIN ngân hàng 6 số, số tài khoản, tên chủ tài khoản. */
+  bankBin: string | null;
+  bankAccountNo: string | null;
+  bankAccountName: string | null;
+  serviceMode: ServiceMode;
+  createdAt: string;
+};
+
+/** Trạm chế biến (Bếp, Bar…): món của danh mục được báo tới trạm của danh mục. */
+export type Station = { id: string; name: string; sortOrder: number; active: boolean };
 
 /** GET /api/auth/me. */
 export type Me = {
@@ -130,7 +157,14 @@ export type TenantUser = {
 // ----------------------------------------------------------------------
 // Thực đơn (GET /api/menu, Chủ quán): kể cả mục đã ngừng (`active = false`). Tiền: số nguyên đồng.
 
-export type MenuCategory = { id: string; name: string; sortOrder: number; active: boolean };
+export type MenuCategory = {
+  id: string;
+  name: string;
+  /** Trạm nhận món của danh mục. */
+  stationId: string;
+  sortOrder: number;
+  active: boolean;
+};
 
 export type MenuVariant = {
   id: string;

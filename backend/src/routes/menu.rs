@@ -18,8 +18,8 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use uuid::Uuid;
 
-/// Ngày hôm nay theo múi giờ của cửa hàng đang đặt trong transaction.
-const TODAY_SQL: &str = "(now() AT TIME ZONE (SELECT timezone FROM tenants WHERE id = app_tenant_id()))::date";
+/// Ngày làm việc hiện tại của cửa hàng đang đặt trong transaction (múi giờ + mốc đổi ngày).
+const TODAY_SQL: &str = "business_date(now())";
 
 // ----------------------------------------------------------------------
 // DTO.
@@ -29,6 +29,8 @@ const TODAY_SQL: &str = "(now() AT TIME ZONE (SELECT timezone FROM tenants WHERE
 pub struct CategoryDto {
     pub id: Uuid,
     pub name: String,
+    /// Trạm nhận món của danh mục (Bếp / Bar…).
+    pub station_id: Uuid,
     pub sort_order: i32,
     pub active: bool,
 }
@@ -106,7 +108,7 @@ pub struct MenuDto {
     pub option_groups: Vec<OptionGroupDto>,
 }
 
-const SELECT_CATEGORY: &str = "SELECT id, name, sort_order, active FROM menu_categories";
+const SELECT_CATEGORY: &str = "SELECT id, name, station_id, sort_order, active FROM menu_categories";
 const SELECT_ITEM: &str = "SELECT id, category_id, name, description, sort_order, active FROM menu_items";
 const SELECT_VARIANT: &str = "SELECT id, item_id, name, price, sort_order, active FROM item_variants";
 const SELECT_GROUP: &str = "SELECT id, name, min_select, max_select, sort_order, active FROM option_groups";
@@ -253,6 +255,29 @@ pub async fn get_menu(current: CurrentUser, State(state): State<AppState>) -> Ap
 pub struct CategoryInput {
     name: String,
     active: Option<bool>,
+    /// Tạo: thiếu thì lấy trạm đang dùng đứng đầu. Sửa: thiếu thì giữ nguyên.
+    station_id: Option<Uuid>,
+}
+
+/// Trạm gán cho danh mục phải thuộc cửa hàng này (RLS) và đang dùng.
+async fn check_station(tx: &mut Tx, station_id: Uuid) -> AppResult<()> {
+    let active: Option<bool> = sqlx::query_scalar("SELECT active FROM stations WHERE id = $1")
+        .bind(station_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    match active {
+        Some(true) => Ok(()),
+        Some(false) => Err(bad("Trạm đã ngừng dùng.")),
+        None => Err(bad("Trạm không tồn tại.")),
+    }
+}
+
+/// Trạm mặc định cho danh mục mới: trạm đang dùng đứng đầu.
+async fn default_station(tx: &mut Tx) -> AppResult<Uuid> {
+    sqlx::query_scalar("SELECT id FROM stations WHERE active ORDER BY sort_order, lower(name) LIMIT 1")
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| bad("Cửa hàng chưa có trạm nào đang dùng."))
 }
 
 pub async fn create_category(
@@ -264,17 +289,28 @@ pub async fn create_category(
     let name = validate::normalize_name(&body.name).map_err(bad)?;
 
     let mut tx = db::tenant_tx(&state.pool, current.tenant_id).await?;
+    let station_id = match body.station_id {
+        Some(s) => {
+            check_station(&mut tx, s).await?;
+            s
+        }
+        None => default_station(&mut tx).await?,
+    };
     let id = Uuid::new_v4();
     let sort_order = next_sort_order(&mut tx, "menu_categories").await?;
-    sqlx::query("INSERT INTO menu_categories (id, tenant_id, name, sort_order, active) VALUES ($1, $2, $3, $4, $5)")
-        .bind(id)
-        .bind(current.tenant_id)
-        .bind(&name)
-        .bind(sort_order)
-        .bind(body.active.unwrap_or(true))
-        .execute(&mut *tx)
-        .await
-        .map_err(unique_as("Đã có danh mục cùng tên."))?;
+    sqlx::query(
+        "INSERT INTO menu_categories (id, tenant_id, name, station_id, sort_order, active) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(id)
+    .bind(current.tenant_id)
+    .bind(&name)
+    .bind(station_id)
+    .bind(sort_order)
+    .bind(body.active.unwrap_or(true))
+    .execute(&mut *tx)
+    .await
+    .map_err(unique_as("Đã có danh mục cùng tên."))?;
     let category = fetch_category(&mut tx, id).await?;
     let entry = Entry::user(&current, "menu_category.create", "menu_category", id, &category.name)
         .changes(audit::diff(None, Some(&audit::json_of(&category)), &["sortOrder"]));
@@ -293,13 +329,19 @@ pub async fn update_category(
     let name = validate::normalize_name(&body.name).map_err(bad)?;
 
     let mut tx = db::tenant_tx(&state.pool, current.tenant_id).await?;
-    let before = audit::json_of(&fetch_category(&mut tx, id).await?);
+    let before = fetch_category(&mut tx, id).await?;
+    if let Some(station_id) = body.station_id.filter(|s| *s != before.station_id) {
+        check_station(&mut tx, station_id).await?;
+    }
+    let before = audit::json_of(&before);
     sqlx::query(
-        "UPDATE menu_categories SET name = $2, active = COALESCE($3, active), updated_at = now() WHERE id = $1",
+        "UPDATE menu_categories SET name = $2, active = COALESCE($3, active), \
+           station_id = COALESCE($4, station_id), updated_at = now() WHERE id = $1",
     )
     .bind(id)
     .bind(&name)
     .bind(body.active)
+    .bind(body.station_id)
     .execute(&mut *tx)
     .await
     .map_err(unique_as("Đã có danh mục cùng tên."))?;
@@ -1086,6 +1128,7 @@ mod tests {
         let category = |n, active| CategoryDto {
             id: id(n),
             name: format!("c{n}"),
+            station_id: id(900),
             sort_order: 0,
             active,
         };

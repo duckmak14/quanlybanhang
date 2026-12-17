@@ -3,7 +3,9 @@ mod auth;
 mod menu;
 mod platform;
 mod shops;
+mod stations;
 mod tables;
+mod tenant;
 mod users;
 
 use crate::error::AppError;
@@ -32,6 +34,9 @@ fn api() -> Router<AppState> {
         .route("/users/{id}/reset-password", post(users::reset_password))
         .route("/shops", get(shops::list).post(shops::create))
         .route("/shops/{id}", patch(shops::update))
+        .route("/tenant", patch(tenant::update_settings))
+        .route("/stations", get(stations::list).post(stations::create))
+        .route("/stations/{id}", put(stations::update))
         // Thực đơn (Chủ quán) và thực đơn / bàn theo quán.
         .route("/menu", get(menu::get_menu))
         .route("/menu/categories", post(menu::create_category))

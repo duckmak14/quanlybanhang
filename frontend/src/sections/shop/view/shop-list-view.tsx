@@ -8,6 +8,7 @@ import Stack from '@mui/material/Stack';
 import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
 import Tooltip from '@mui/material/Tooltip';
+import MenuItem from '@mui/material/MenuItem';
 import TextField from '@mui/material/TextField';
 import Container from '@mui/material/Container';
 import IconButton from '@mui/material/IconButton';
@@ -22,16 +23,42 @@ import { paths } from 'src/routes/paths';
 import { fDate } from 'src/utils/format-time';
 
 import { useAuthContext } from 'src/auth/hooks';
-import { useShops, createShop, updateShop, errorMessage } from 'src/api/tenant';
+import { useShops, createShop, updateShop, errorMessage, type ShopInput } from 'src/api/tenant';
 
 import Iconify from 'src/components/iconify';
 import { useSnackbar } from 'src/components/snackbar';
 import { useSettingsContext } from 'src/components/settings';
 import CustomBreadcrumbs from 'src/components/custom-breadcrumbs';
 
-import type { Shop } from 'src/types/api';
+import { type Shop, type ServiceMode, SERVICE_MODE_LABELS } from 'src/types/api';
+
+import { StoreSettings } from '../store-settings';
 
 // ----------------------------------------------------------------------
+
+const EMPTY_FORM: ShopInput = {
+  name: '',
+  code: '',
+  address: '',
+  phone: '',
+  receiptFooter: '',
+  bankBin: '',
+  bankAccountNo: '',
+  bankAccountName: '',
+  serviceMode: 'both',
+};
+
+const formOf = (shop: Shop): ShopInput => ({
+  name: shop.name,
+  code: shop.code,
+  address: shop.address ?? '',
+  phone: shop.phone ?? '',
+  receiptFooter: shop.receiptFooter ?? '',
+  bankBin: shop.bankBin ?? '',
+  bankAccountNo: shop.bankAccountNo ?? '',
+  bankAccountName: shop.bankAccountName ?? '',
+  serviceMode: shop.serviceMode,
+});
 
 export function ShopListView() {
   const settings = useSettingsContext();
@@ -41,23 +68,32 @@ export function ShopListView() {
   const { shops, isLoading, mutate } = useShops();
 
   const [editing, setEditing] = useState<Shop | 'new' | null>(null);
-  const [name, setName] = useState('');
-  const [address, setAddress] = useState('');
+  const [form, setForm] = useState<ShopInput>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+
+  const field =
+    (key: keyof ShopInput) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      setForm((f) => ({ ...f, [key]: e.target.value }));
 
   const openForm = (row: Shop | 'new') => {
     setEditing(row);
-    setName(row === 'new' ? '' : row.name);
-    setAddress(row === 'new' ? '' : (row.address ?? ''));
+    setForm(row === 'new' ? EMPTY_FORM : formOf(row));
   };
 
   const save = async () => {
     if (!editing) return;
     setSaving(true);
     try {
-      const input = { name: name.trim(), address: address.trim() };
-      if (editing === 'new') await createShop(input);
-      else await updateShop(editing.id, input);
+      const input = Object.fromEntries(
+        Object.entries(form).map(([k, v]) => [k, typeof v === 'string' ? v.trim() : v])
+      ) as ShopInput;
+      if (editing === 'new') {
+        await createShop(input);
+      } else {
+        // Mã quán bắt buộc: để trống thì giữ mã cũ.
+        const { code, ...rest } = input;
+        await updateShop(editing.id, code ? input : rest);
+      }
       enqueueSnackbar(`Đã lưu ${input.name}.`);
       setEditing(null);
       mutate();
@@ -84,13 +120,26 @@ export function ShopListView() {
         </Tooltip>
       ),
     },
+    { field: 'code', headerName: 'Mã', width: 90 },
     { field: 'name', headerName: 'Tên quán', flex: 1, minWidth: 180 },
+    {
+      field: 'serviceMode',
+      headerName: 'Phục vụ',
+      width: 170,
+      renderCell: ({ row }) => SERVICE_MODE_LABELS[row.serviceMode],
+    },
     {
       field: 'address',
       headerName: 'Địa chỉ',
       flex: 1.5,
       minWidth: 220,
       renderCell: ({ row }) => row.address ?? '—',
+    },
+    {
+      field: 'phone',
+      headerName: 'Điện thoại',
+      width: 130,
+      renderCell: ({ row }) => row.phone ?? '—',
     },
     {
       field: 'createdAt',
@@ -127,7 +176,7 @@ export function ShopListView() {
             Mỗi quán có kho, hoá đơn, ca làm riêng. Nhân viên và Quản lý chỉ làm việc ở quán được
             gán (màn Người dùng).
           </Typography>
-          <Card>
+          <Card sx={{ mb: 5 }}>
             <DataGrid
               autoHeight
               rows={shops}
@@ -139,6 +188,11 @@ export function ShopListView() {
               sx={{ border: 0 }}
             />
           </Card>
+
+          <Typography variant="h5" sx={{ mb: 2 }}>
+            Cài đặt cửa hàng
+          </Typography>
+          <StoreSettings />
         </>
       )}
 
@@ -146,13 +200,82 @@ export function ShopListView() {
         <DialogTitle>{editing === 'new' ? 'Thêm quán' : 'Sửa quán'}</DialogTitle>
         <DialogContent>
           <Stack spacing={2.5} sx={{ pt: 1 }}>
-            <TextField label="Tên quán" value={name} onChange={(e) => setName(e.target.value)} />
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+              <TextField
+                label="Tên quán"
+                value={form.name}
+                onChange={field('name')}
+                sx={{ flex: 1 }}
+              />
+              <TextField
+                label="Mã quán"
+                value={form.code}
+                onChange={(e) => setForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))}
+                placeholder={editing === 'new' ? 'Tự cấp' : undefined}
+                helperText="1–6 chữ / số, đứng đầu mã đơn"
+                slotProps={{ htmlInput: { maxLength: 6 } }}
+                sx={{ width: { sm: 180 } }}
+              />
+            </Stack>
+            <TextField
+              select
+              label="Chế độ phục vụ"
+              value={form.serviceMode}
+              onChange={(e) =>
+                setForm((f) => ({ ...f, serviceMode: e.target.value as ServiceMode }))
+              }
+            >
+              {(Object.keys(SERVICE_MODE_LABELS) as ServiceMode[]).map((m) => (
+                <MenuItem key={m} value={m}>
+                  {SERVICE_MODE_LABELS[m]}
+                </MenuItem>
+              ))}
+            </TextField>
             <TextField
               label="Địa chỉ (tuỳ chọn)"
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
+              value={form.address}
+              onChange={field('address')}
               multiline
               minRows={2}
+            />
+            <TextField
+              label="Điện thoại (tuỳ chọn)"
+              value={form.phone}
+              onChange={field('phone')}
+              inputMode="tel"
+            />
+            <TextField
+              label="Lời chào cuối hoá đơn (tuỳ chọn)"
+              value={form.receiptFooter}
+              onChange={field('receiptFooter')}
+              placeholder="Cảm ơn quý khách, hẹn gặp lại!"
+              multiline
+              minRows={2}
+            />
+            <Typography variant="subtitle2">
+              Tài khoản nhận chuyển khoản (VietQR, tuỳ chọn)
+            </Typography>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+              <TextField
+                label="Mã ngân hàng (BIN)"
+                value={form.bankBin}
+                onChange={field('bankBin')}
+                helperText="6 chữ số, ví dụ 970436"
+                inputMode="numeric"
+                slotProps={{ htmlInput: { maxLength: 6 } }}
+                sx={{ width: { sm: 200 } }}
+              />
+              <TextField
+                label="Số tài khoản"
+                value={form.bankAccountNo}
+                onChange={field('bankAccountNo')}
+                sx={{ flex: 1 }}
+              />
+            </Stack>
+            <TextField
+              label="Tên chủ tài khoản"
+              value={form.bankAccountName}
+              onChange={field('bankAccountName')}
             />
           </Stack>
         </DialogContent>
@@ -160,7 +283,7 @@ export function ShopListView() {
           <Button color="inherit" variant="outlined" onClick={() => setEditing(null)}>
             Huỷ
           </Button>
-          <Button variant="contained" loading={saving} disabled={!name.trim()} onClick={save}>
+          <Button variant="contained" loading={saving} disabled={!form.name.trim()} onClick={save}>
             {editing === 'new' ? 'Tạo' : 'Lưu'}
           </Button>
         </DialogActions>

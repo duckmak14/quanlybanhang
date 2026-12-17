@@ -29,6 +29,7 @@ const DEV_USER: AuthUser = {
     status: 'trial',
     expiresAt: null,
     timezone: 'Asia/Ho_Chi_Minh',
+    dayStartHour: 4,
   },
   shops: [{ id: 'dev', name: 'Quán chính' }],
 };

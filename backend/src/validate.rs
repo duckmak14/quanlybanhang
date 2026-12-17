@@ -197,9 +197,121 @@ pub fn check_seats(seats: i32) -> Result<i32, &'static str> {
     }
 }
 
+/// Mã quán: 1–6 ký tự `A-Z0-9`, tự viết hoa.
+pub fn normalize_shop_code(code: &str) -> Result<String, &'static str> {
+    let code = code.trim().to_uppercase();
+    if (1..=6).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+        Ok(code)
+    } else {
+        Err("Mã quán gồm 1–6 ký tự: chữ không dấu, số.")
+    }
+}
+
+/// Lời chào cuối hoá đơn, tối đa 200 ký tự.
+pub fn normalize_receipt_footer(value: &str) -> Result<String, &'static str> {
+    normalize_text(
+        value,
+        200,
+        "Lời chào không được để trống.",
+        "Lời chào tối đa 200 ký tự.",
+    )
+}
+
+/// Mã BIN ngân hàng (VietQR): đúng 6 chữ số.
+pub fn normalize_bank_bin(value: &str) -> Result<String, &'static str> {
+    let value = value.trim();
+    if value.len() == 6 && value.bytes().all(|b| b.is_ascii_digit()) {
+        Ok(value.to_owned())
+    } else {
+        Err("Mã ngân hàng (BIN) gồm đúng 6 chữ số.")
+    }
+}
+
+/// Số tài khoản: 4–19 ký tự chữ / số (bỏ khoảng trắng, tự viết hoa).
+pub fn normalize_bank_account_no(value: &str) -> Result<String, &'static str> {
+    let value: String = value
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_uppercase();
+    if (4..=19).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+        Ok(value)
+    } else {
+        Err("Số tài khoản gồm 4–19 ký tự chữ không dấu hoặc số.")
+    }
+}
+
+pub fn normalize_bank_account_name(value: &str) -> Result<String, &'static str> {
+    normalize_text(
+        value,
+        100,
+        "Tên chủ tài khoản không được để trống.",
+        "Tên chủ tài khoản tối đa 100 ký tự.",
+    )
+}
+
+/// Tài khoản nhận tiền dùng được khi có cả mã ngân hàng và số tài khoản; không nhập gì cũng được.
+pub fn check_bank_account(bin: Option<&str>, account_no: Option<&str>) -> Result<(), &'static str> {
+    if bin.is_some() == account_no.is_some() {
+        Ok(())
+    } else {
+        Err("Tài khoản nhận tiền cần cả mã ngân hàng và số tài khoản.")
+    }
+}
+
+/// Chế độ phục vụ của quán: `table` (tại bàn), `counter` (tại quầy), `both`.
+pub fn normalize_service_mode(value: &str) -> Result<String, &'static str> {
+    match value {
+        "table" | "counter" | "both" => Ok(value.to_owned()),
+        _ => Err("Chế độ phục vụ chỉ gồm table, counter hoặc both."),
+    }
+}
+
+/// Mốc đổi ngày làm việc: 0–12 giờ.
+pub fn check_day_start_hour(hour: i16) -> Result<i16, &'static str> {
+    if (0..=12).contains(&hour) {
+        Ok(hour)
+    } else {
+        Err("Mốc đổi ngày từ 0 đến 12 giờ.")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shop_settings() {
+        assert_eq!(normalize_shop_code(" q1 "), Ok("Q1".to_owned()));
+        assert_eq!(normalize_shop_code("ABC123"), Ok("ABC123".to_owned()));
+        for bad in ["", "ABCDEFG", "Q-1", "Q 1", "QUÁN"] {
+            assert!(normalize_shop_code(bad).is_err(), "{bad}");
+        }
+        assert_eq!(normalize_bank_bin(" 970436 "), Ok("970436".to_owned()));
+        for bad in ["97043", "9704361", "97043a"] {
+            assert!(normalize_bank_bin(bad).is_err(), "{bad}");
+        }
+        assert_eq!(normalize_bank_account_no("0011 0012 345"), Ok("00110012345".to_owned()));
+        assert_eq!(normalize_bank_account_no("vcb123"), Ok("VCB123".to_owned()));
+        for bad in ["123", "12345678901234567890", "12-345"] {
+            assert!(normalize_bank_account_no(bad).is_err(), "{bad}");
+        }
+        assert!(normalize_bank_account_name(&"A".repeat(101)).is_err());
+        assert!(normalize_receipt_footer(&"a".repeat(201)).is_err());
+        assert!(normalize_receipt_footer("Cảm ơn quý khách!").is_ok());
+        assert!(check_bank_account(None, None).is_ok());
+        assert!(check_bank_account(Some("970436"), Some("123456")).is_ok());
+        assert!(check_bank_account(Some("970436"), None).is_err());
+        assert!(check_bank_account(None, Some("123456")).is_err());
+        for mode in ["table", "counter", "both"] {
+            assert!(normalize_service_mode(mode).is_ok());
+        }
+        assert!(normalize_service_mode("Both").is_err());
+        assert_eq!(check_day_start_hour(0), Ok(0));
+        assert_eq!(check_day_start_hour(12), Ok(12));
+        assert!(check_day_start_hour(13).is_err());
+        assert!(check_day_start_hour(-1).is_err());
+    }
 
     #[test]
     fn tenant_code() {

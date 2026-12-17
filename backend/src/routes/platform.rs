@@ -9,7 +9,7 @@ use crate::audit::{self, Entry};
 use crate::auth::{self, PlatformSession, PlatformUser, OWNER};
 use crate::db;
 use crate::error::{AppError, AppResult};
-use crate::routes::{shops, users};
+use crate::routes::{shops, stations, users};
 use crate::state::AppState;
 use crate::validate::{self, bad};
 use axum::extract::{Path, State};
@@ -275,7 +275,8 @@ pub async fn create_tenant(
             _ => e.into(),
         })?;
     db::set_tenant(&mut tx, id).await?;
-    shops::insert_shop(&mut tx, id, &shop_name, None).await?;
+    shops::insert_shop(&mut tx, id, &shop_name, None, None).await?;
+    stations::insert_default_stations(&mut tx, id).await?;
     let (owner_id, password) = users::insert_user(&mut tx, id, &owner).await?;
     let tenant = fetch_tenant(&mut tx, id).await?;
     let entry = Entry::platform(&admin, Some(id), "tenant.create", "tenant", id, &code).changes(json!({

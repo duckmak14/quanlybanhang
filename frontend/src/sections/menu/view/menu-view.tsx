@@ -38,6 +38,7 @@ import {
   useMenu,
   saveItem,
   reorderMenu,
+  useStations,
   errorMessage,
   saveCategory,
   saveOptionGroup,
@@ -785,8 +786,15 @@ function CategoriesTab({ menu, onChanged }: TabProps) {
   const [editing, setEditing] = useState<MenuCategory | 'new' | null>(null);
   const [name, setName] = useState('');
   const [active, setActive] = useState(true);
+  const [stationId, setStationId] = useState('');
   const [saving, setSaving] = useState(false);
+  const { stations } = useStations();
   const move = useReorder('category', menu.categories, onChanged);
+  const stationName = (id: string) => stations.find((s) => s.id === id)?.name ?? '—';
+  // Chọn được trạm đang dùng, và trạm hiện tại của danh mục (kể cả khi trạm đó đã ngừng).
+  const stationOptions = stations.filter(
+    (s) => s.active || (editing !== 'new' && editing?.stationId === s.id)
+  );
   const ids = menu.categories.map((c) => c.id);
   const itemCount = (id: string) =>
     menu.items.filter((i) => i.active && i.categoryId === id).length;
@@ -795,13 +803,18 @@ function CategoriesTab({ menu, onChanged }: TabProps) {
     setEditing(c);
     setName(c === 'new' ? '' : c.name);
     setActive(c === 'new' ? true : c.active);
+    setStationId(c === 'new' ? (stations.find((s) => s.active)?.id ?? '') : c.stationId);
   };
 
   const save = async () => {
     if (!editing) return;
     setSaving(true);
     try {
-      await saveCategory(editing === 'new' ? null : editing.id, { name: name.trim(), active });
+      await saveCategory(editing === 'new' ? null : editing.id, {
+        name: name.trim(),
+        active,
+        stationId: stationId || undefined,
+      });
       enqueueSnackbar(`Đã lưu ${name.trim()}.`);
       setEditing(null);
       onChanged();
@@ -830,6 +843,7 @@ function CategoriesTab({ menu, onChanged }: TabProps) {
               <TableRow>
                 <TableCell width={88} />
                 <TableCell>Danh mục</TableCell>
+                <TableCell>Trạm</TableCell>
                 <TableCell>Số món đang bán</TableCell>
                 <TableCell>Trạng thái</TableCell>
                 <TableCell width={56} />
@@ -846,6 +860,7 @@ function CategoriesTab({ menu, onChanged }: TabProps) {
                     />
                   </TableCell>
                   <TableCell>{c.name}</TableCell>
+                  <TableCell>{stationName(c.stationId)}</TableCell>
                   <TableCell>{itemCount(c.id)}</TableCell>
                   <TableCell>
                     {c.active ? <Label color="success">Hiện</Label> : <Label>Ẩn</Label>}
@@ -861,7 +876,7 @@ function CategoriesTab({ menu, onChanged }: TabProps) {
               ))}
               {!menu.categories.length && (
                 <TableRow>
-                  <TableCell colSpan={5}>
+                  <TableCell colSpan={6}>
                     <Typography variant="body2" sx={{ color: 'text.secondary', py: 2 }}>
                       Chưa có danh mục.
                     </Typography>
@@ -882,6 +897,20 @@ function CategoriesTab({ menu, onChanged }: TabProps) {
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
+            <TextField
+              select
+              label="Trạm nhận món"
+              value={stationId}
+              onChange={(e) => setStationId(e.target.value)}
+              helperText="Món của danh mục được báo tới màn Bếp / Bar của trạm này."
+            >
+              {stationOptions.map((s) => (
+                <MenuItem key={s.id} value={s.id}>
+                  {s.name}
+                  {!s.active && ' (đã ngừng)'}
+                </MenuItem>
+              ))}
+            </TextField>
             <FormControlLabel
               control={<Switch checked={active} onChange={(e) => setActive(e.target.checked)} />}
               label="Hiện ở màn gọi món"

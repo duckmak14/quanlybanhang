@@ -890,3 +890,501 @@ async fn menu_and_tables_are_isolated() {
         .await;
     assert!(insert.is_err());
 }
+
+// ----------------------------------------------------------------------
+// Nền gọi món (docs/plans/orders.md, T1): cấu hình quán, trạm, ngày làm việc.
+
+#[tokio::test]
+async fn shop_settings_and_codes() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let b = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let staff = user_token(&ctx, &a, "nv1", "Staff", vec![&shop]).await;
+    let manager = user_token(&ctx, &a, "ql1", "Manager", vec![&shop]).await;
+    let owner = Some(a.owner_token.as_str());
+
+    // Quán đầu tiên của cửa hàng mới: Q1, phục vụ cả hai kiểu.
+    let (_, shops) = call(&ctx.app, Method::GET, "/api/shops", owner, None).await;
+    assert_eq!(shops[0]["code"], "Q1");
+    assert_eq!(shops[0]["serviceMode"], "both");
+
+    // Quán mới tự cấp mã kế tiếp; mã nhập tay được viết hoa; trùng mã (không phân biệt hoa thường) → 409.
+    let (status, s2) = call(
+        &ctx.app,
+        Method::POST,
+        "/api/shops",
+        owner,
+        Some(json!({ "name": "Quán 2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{s2}");
+    assert_eq!(s2["code"], "Q2");
+    let (status, s3) = call(
+        &ctx.app,
+        Method::POST,
+        "/api/shops",
+        owner,
+        Some(json!({ "name": "Quán 3", "code": "q9", "serviceMode": "counter" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{s3}");
+    assert_eq!(s3["code"], "Q9");
+    assert_eq!(s3["serviceMode"], "counter");
+    let (_, s4) = call(
+        &ctx.app,
+        Method::POST,
+        "/api/shops",
+        owner,
+        Some(json!({ "name": "Quán 4" })),
+    )
+    .await;
+    assert_eq!(s4["code"], "Q3");
+    let s2_path = format!("/api/shops/{}", s2["id"].as_str().unwrap());
+    let (status, _) = call(&ctx.app, Method::PATCH, &s2_path, owner, Some(json!({ "code": "q1" }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = call(&ctx.app, Method::PATCH, &s2_path, owner, Some(json!({ "code": "Q-1" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Mã quán chỉ duy nhất trong một cửa hàng.
+    let (status, bs) = call(
+        &ctx.app,
+        Method::POST,
+        "/api/shops",
+        Some(&b.owner_token),
+        Some(json!({ "name": "Quán B", "code": "Q9" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{bs}");
+
+    // Cấu hình quán.
+    let shop_path = format!("/api/shops/{shop}");
+    let (status, body) = call(
+        &ctx.app,
+        Method::PATCH,
+        &shop_path,
+        owner,
+        Some(json!({
+            "phone": "0912 345 678", "receiptFooter": "Cảm ơn quý khách!", "bankBin": "970436",
+            "bankAccountNo": "0011 001 234567", "bankAccountName": "NGUYEN VAN A", "serviceMode": "table"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["phone"], "0912345678");
+    assert_eq!(body["bankAccountNo"], "0011001234567");
+    assert_eq!(body["serviceMode"], "table");
+    assert_eq!(body["code"], "Q1", "trường không gửi giữ nguyên");
+    // Bỏ số tài khoản mà còn mã ngân hàng → 400, không đổi gì.
+    let (status, _) = call(
+        &ctx.app,
+        Method::PATCH,
+        &shop_path,
+        owner,
+        Some(json!({ "bankAccountNo": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = call(
+        &ctx.app,
+        Method::PATCH,
+        &shop_path,
+        owner,
+        Some(json!({ "bankAccountNo": "", "bankBin": "", "bankAccountName": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["bankBin"], Value::Null);
+    for bad in [
+        json!({ "serviceMode": "x" }),
+        json!({ "bankBin": "123" }),
+        json!({ "phone": "12" }),
+    ] {
+        let (status, _) = call(&ctx.app, Method::PATCH, &shop_path, owner, Some(bad.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // Chỉ Chủ quán sửa cấu hình; Nhân viên / Quản lý vẫn đọc được quán của mình.
+    for token in [&staff, &manager] {
+        let (status, _) = call(
+            &ctx.app,
+            Method::PATCH,
+            &shop_path,
+            Some(token),
+            Some(json!({ "receiptFooter": "x" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (_, shops) = call(&ctx.app, Method::GET, "/api/shops", Some(token), None).await;
+        assert_eq!(shops[0]["code"], "Q1");
+    }
+    // Cửa hàng khác: 404.
+    let (status, _) = call(
+        &ctx.app,
+        Method::PATCH,
+        &shop_path,
+        Some(&b.owner_token),
+        Some(json!({ "code": "X" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (_, log) = call(&ctx.app, Method::GET, "/api/audit-log?action=shop.update", owner, None).await;
+    assert!(log["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["changes"]["serviceMode"]["to"] == "table"));
+}
+
+#[tokio::test]
+async fn stations_and_categories() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let b = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let staff = user_token(&ctx, &a, "nv1", "Staff", vec![&shop]).await;
+    let manager = user_token(&ctx, &a, "ql1", "Manager", vec![&shop]).await;
+    let owner = Some(a.owner_token.as_str());
+
+    // Cửa hàng mới có sẵn Bếp, Bar; mọi người xem được.
+    let (status, stations) = call(&ctx.app, Method::GET, "/api/stations", Some(&staff), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let names: Vec<&str> = stations
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Bếp", "Bar"]);
+    let kitchen = stations[0]["id"].as_str().unwrap().to_owned();
+    let bar = stations[1]["id"].as_str().unwrap().to_owned();
+
+    // Chỉ Chủ quán thêm / sửa trạm; tên trùng (không phân biệt hoa thường) → 409.
+    for token in [&staff, &manager] {
+        let (status, _) = call(
+            &ctx.app,
+            Method::POST,
+            "/api/stations",
+            Some(token),
+            Some(json!({ "name": "Nướng" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    let (status, grill) = call(
+        &ctx.app,
+        Method::POST,
+        "/api/stations",
+        owner,
+        Some(json!({ "name": "Nướng" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{grill}");
+    assert_eq!(grill["sortOrder"], 2);
+    let grill = grill["id"].as_str().unwrap().to_owned();
+    let (status, _) = call(
+        &ctx.app,
+        Method::POST,
+        "/api/stations",
+        owner,
+        Some(json!({ "name": "bar" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Danh mục: không gửi trạm → trạm đứng đầu (Bếp); gửi trạm → trạm đó; đổi trạm khi sửa.
+    let (status, cat) = call(
+        &ctx.app,
+        Method::POST,
+        "/api/menu/categories",
+        owner,
+        Some(json!({ "name": "Cơm" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cat}");
+    assert_eq!(cat["stationId"], json!(kitchen));
+    let (status, drinks) = call(
+        &ctx.app,
+        Method::POST,
+        "/api/menu/categories",
+        owner,
+        Some(json!({ "name": "Trà", "stationId": bar })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{drinks}");
+    assert_eq!(drinks["stationId"], json!(bar));
+    let cat_path = format!("/api/menu/categories/{}", cat["id"].as_str().unwrap());
+    let (status, body) = call(
+        &ctx.app,
+        Method::PUT,
+        &cat_path,
+        owner,
+        Some(json!({ "name": "Cơm", "stationId": grill })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["stationId"], json!(grill));
+    let (_, menu) = call(&ctx.app, Method::GET, "/api/menu", owner, None).await;
+    assert!(menu["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "Cơm" && c["stationId"] == json!(grill)));
+    // Sửa không gửi trạm: giữ nguyên.
+    let (_, body) = call(
+        &ctx.app,
+        Method::PUT,
+        &cat_path,
+        owner,
+        Some(json!({ "name": "Cơm tấm" })),
+    )
+    .await;
+    assert_eq!(body["stationId"], json!(grill));
+
+    // Ngừng trạm còn danh mục đang dùng → 400; chuyển danh mục đi rồi ngừng được; trạm đã ngừng không gán được.
+    let grill_path = format!("/api/stations/{grill}");
+    let (status, _) = call(
+        &ctx.app,
+        Method::PUT,
+        &grill_path,
+        owner,
+        Some(json!({ "name": "Nướng", "active": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    call(
+        &ctx.app,
+        Method::PUT,
+        &cat_path,
+        owner,
+        Some(json!({ "name": "Cơm tấm", "stationId": kitchen })),
+    )
+    .await;
+    let (status, body) = call(
+        &ctx.app,
+        Method::PUT,
+        &grill_path,
+        owner,
+        Some(json!({ "name": "Bếp nướng", "active": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["active"], false);
+    let (status, _) = call(
+        &ctx.app,
+        Method::PUT,
+        &cat_path,
+        owner,
+        Some(json!({ "name": "Cơm tấm", "stationId": grill })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Cách ly: B không thấy / sửa / gán được trạm của A.
+    let (_, b_stations) = call(&ctx.app, Method::GET, "/api/stations", Some(&b.owner_token), None).await;
+    assert_eq!(b_stations.as_array().unwrap().len(), 2);
+    assert!(b_stations.as_array().unwrap().iter().all(|s| s["id"] != json!(bar)));
+    let (status, _) = call(
+        &ctx.app,
+        Method::PUT,
+        &format!("/api/stations/{bar}"),
+        Some(&b.owner_token),
+        Some(json!({ "name": "x" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(
+        &ctx.app,
+        Method::POST,
+        "/api/menu/categories",
+        Some(&b.owner_token),
+        Some(json!({ "name": "Trà", "stationId": bar })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let mut tx = db::tenant_tx(&ctx.pool, b.id).await.unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM stations WHERE tenant_id = $1")
+        .bind(a.id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    let insert = sqlx::query("INSERT INTO stations (id, tenant_id, name) VALUES ($1, $2, 'x')")
+        .bind(Uuid::new_v4())
+        .bind(a.id)
+        .execute(&mut *tx)
+        .await;
+    assert!(insert.is_err());
+    drop(tx);
+
+    let (_, log) = call(
+        &ctx.app,
+        Method::GET,
+        "/api/audit-log?action=station.update",
+        owner,
+        None,
+    )
+    .await;
+    assert_eq!(log["items"][0]["changes"]["active"]["to"], false);
+}
+
+#[tokio::test]
+async fn business_day_and_tenant_settings() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let staff = user_token(&ctx, &a, "nv1", "Staff", vec![&shop]).await;
+    let owner = Some(a.owner_token.as_str());
+
+    // Mốc đổi ngày: mặc định 4; chỉ Chủ quán đổi; 0–12.
+    let (_, me) = call(&ctx.app, Method::GET, "/api/auth/me", owner, None).await;
+    assert_eq!(me["tenant"]["dayStartHour"], 4);
+    let (status, _) = call(
+        &ctx.app,
+        Method::PATCH,
+        "/api/tenant",
+        Some(&staff),
+        Some(json!({ "dayStartHour": 5 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(
+        &ctx.app,
+        Method::PATCH,
+        "/api/tenant",
+        owner,
+        Some(json!({ "dayStartHour": 13 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = call(
+        &ctx.app,
+        Method::PATCH,
+        "/api/tenant",
+        owner,
+        Some(json!({ "dayStartHour": 5 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["dayStartHour"], 5);
+    let (_, me) = call(&ctx.app, Method::GET, "/api/auth/me", Some(&staff), None).await;
+    assert_eq!(me["tenant"]["dayStartHour"], 5);
+    let (_, log) = call(
+        &ctx.app,
+        Method::GET,
+        "/api/audit-log?action=tenant.update_settings",
+        owner,
+        None,
+    )
+    .await;
+    assert_eq!(
+        log["items"][0]["changes"]["dayStartHour"],
+        json!({ "from": 4, "to": 5 })
+    );
+
+    // `business_date` theo múi giờ (Asia/Ho_Chi_Minh, UTC+7) và mốc đổi ngày.
+    let business_date = |hour: i16, ts: &'static str| {
+        let pool = ctx.pool.clone();
+        let id = a.id;
+        async move {
+            let mut tx = db::tenant_tx(&pool, id).await.unwrap();
+            sqlx::query("UPDATE tenants SET day_start_hour = $2 WHERE id = $1")
+                .bind(id)
+                .bind(hour)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let d: String = sqlx::query_scalar("SELECT business_date($1::timestamptz)::text")
+                .bind(ts)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            tx.rollback().await.unwrap();
+            d
+        }
+    };
+    // 20:30 UTC ngày 18 = 03:30 sáng ngày 19 giờ Việt Nam.
+    assert_eq!(business_date(4, "2026-12-18T20:30:00Z").await, "2026-12-18");
+    assert_eq!(business_date(3, "2026-12-18T20:30:00Z").await, "2026-12-19");
+    assert_eq!(business_date(0, "2026-12-18T16:59:59Z").await, "2026-12-18");
+    assert_eq!(business_date(0, "2026-12-18T17:00:00Z").await, "2026-12-19");
+    // Ngoài transaction của cửa hàng: NULL.
+    let none: Option<chrono::NaiveDate> = sqlx::query_scalar("SELECT business_date(now())")
+        .fetch_one(&ctx.pool)
+        .await
+        .unwrap();
+    assert_eq!(none, None);
+
+    // "Hết hôm nay" theo ngày làm việc: đặt múi giờ để giờ địa phương lúc này là 6:xx sáng.
+    let utc_hour: f64 = sqlx::query_scalar("SELECT extract(hour FROM now() AT TIME ZONE 'UTC')::float8")
+        .fetch_one(&ctx.pool)
+        .await
+        .unwrap();
+    let mut east = 6 - utc_hour as i32;
+    if east < -12 {
+        east += 24;
+    }
+    // POSIX: `UTC-7` là UTC+7.
+    let tz = format!("UTC{:+}", -east);
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    sqlx::query("UPDATE tenants SET timezone = $2 WHERE id = $1")
+        .bind(a.id)
+        .bind(&tz)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let local_hour: f64 = sqlx::query_scalar("SELECT extract(hour FROM now() AT TIME ZONE $1)::float8")
+        .bind(&tz)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(local_hour, 6.0, "{tz}");
+    tx.commit().await.unwrap();
+
+    let (_, cat, item) = seed_menu(&ctx, &a).await;
+    let _ = cat;
+    let item_path = format!("/api/shops/{shop}/items/{}", item["id"].as_str().unwrap());
+    let set_hour = |hour: i16| {
+        call(
+            &ctx.app,
+            Method::PATCH,
+            "/api/tenant",
+            owner,
+            Some(json!({ "dayStartHour": hour })),
+        )
+    };
+    // Mốc 12 giờ: 6 giờ sáng vẫn thuộc ngày làm việc hôm qua; báo hết món ghi ngày hôm qua.
+    let (status, _) = set_hour(12).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = call(
+        &ctx.app,
+        Method::PATCH,
+        &item_path,
+        Some(&staff),
+        Some(json!({ "soldOut": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["soldOut"], true);
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    let yesterday: bool =
+        sqlx::query_scalar("SELECT sold_out_on = (now() AT TIME ZONE $1)::date - 1 FROM shop_items WHERE item_id = $2")
+            .bind(&tz)
+            .bind(item["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.rollback().await.unwrap();
+    assert!(yesterday);
+    // Mốc 4 giờ: đã sang ngày làm việc mới → món bán lại.
+    set_hour(4).await;
+    let (_, items) = call(
+        &ctx.app,
+        Method::GET,
+        &format!("/api/shops/{shop}/items"),
+        Some(&staff),
+        None,
+    )
+    .await;
+    assert_eq!(items[0]["soldOut"], false);
+}
