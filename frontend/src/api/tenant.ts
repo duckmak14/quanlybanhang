@@ -481,3 +481,9 @@ export async function closeShift(shopId: string, countedCash: number, note?: str
   const res = await axios.post<CashShift>(endpoints.shifts.close(shopId), { countedCash, note });
   return res.data;
 }
+
+/** Sửa tên / SĐT khách của đơn đang mở (mọi người ở quán); `''` là xoá. */
+export async function updateOrderCustomer(id: string, version: number, customerNote: string) {
+  const res = await axios.post<Order>(endpoints.orders.customer(id), { version, customerNote });
+  return res.data;
+}

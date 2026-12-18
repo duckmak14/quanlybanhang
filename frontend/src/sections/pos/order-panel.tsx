@@ -26,6 +26,7 @@ import { useAuthContext } from 'src/auth/hooks';
 import type { OrderLineInput } from 'src/api/tenant';
 import {
   useOrder,
+  useShops,
   sendOrder,
   moveOrder,
   cancelOrder,
@@ -37,11 +38,16 @@ import {
   deleteOrderLine,
   updateOrderLine,
   setOrderDiscount,
+  updateOrderCustomer,
 } from 'src/api/tenant';
 
 import Label from 'src/components/label';
 import Iconify from 'src/components/iconify';
 import { useSnackbar } from 'src/components/snackbar';
+
+import { useReceiptPrint } from 'src/sections/checkout/receipt';
+import { usePaperWidth } from 'src/sections/checkout/components';
+import { PaymentDialog } from 'src/sections/checkout/payment-dialog';
 
 import type {
   Order,
@@ -92,6 +98,7 @@ type DialogState =
   | { kind: 'discount'; line?: OrderLine }
   | { kind: 'move' }
   | { kind: 'cancel' }
+  | { kind: 'pay' }
   | null;
 
 const LINE_STATUS_COLORS: Record<OrderLineStatus, 'warning' | 'info' | 'success' | 'error'> = {
@@ -133,7 +140,13 @@ export function OrderPanel({
   const [created, setCreated] = useState<Order | null>(null);
   const order = loaded ?? (created && created.id === orderId ? created : undefined);
   const [customerNote, setCustomerNote] = useState(draft?.customerNote ?? '');
+  // Sửa tên / SĐT khách của đơn đã tạo: `null` = không sửa (hiện giá trị của server, tự tải lại).
+  const [customerEdit, setCustomerEdit] = useState<string | null>(null);
   const [dialog, setDialog] = useState<DialogState>(null);
+  const { shops } = useShops();
+  const shop = shops.find((s) => s.id === shopId);
+  const [paperWidth] = usePaperWidth();
+  const { print, printer } = useReceiptPrint();
   const [mobileTab, setMobileTab] = useState<'menu' | 'cart'>('menu');
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -404,12 +417,25 @@ export function OrderPanel({
   const pending = order ? countNewLines(order) : 0;
   const sent = order ? hasSentLines(order) : false;
   const managerHint = canManage ? '' : 'Cần tài khoản Quản lý trở lên';
+  const activeLines = lines.filter((l) => l.status !== 'void').length;
+
+  const saveCustomer = async () => {
+    if (customerEdit === null) return;
+    const text = customerEdit.trim();
+    if (text.length > CUSTOMER_NOTE_MAX || text === (order?.customerNote ?? '')) {
+      if (text.length <= CUSTOMER_NOTE_MAX) setCustomerEdit(null);
+      return;
+    }
+    if (await apply((o) => updateOrderCustomer(o.id, o.version, text), 'Đã lưu tên / SĐT khách'))
+      setCustomerEdit(null);
+  };
 
   const cartPane = (
     <Card sx={{ p: { xs: 1.5, sm: 2 } }}>
       {order && !isOpen && (
         <Alert severity="warning" sx={{ mb: 2 }}>
-          Đơn đã {ORDER_STATUS_LABELS[order.status].toLowerCase()} (có thể ở máy khác). Không sửa được nữa.
+          Đơn {ORDER_STATUS_LABELS[order.status].toLowerCase()} (có thể ở máy khác). Không sửa được
+          nữa.
         </Alert>
       )}
       {order && loadError && (
@@ -457,10 +483,42 @@ export function OrderPanel({
             />
           )}
           <SumRow label="Tổng" value={formatMoney(order.total)} strong />
-          {order.customerNote && (
-            <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-              Khách: {order.customerNote}
-            </Typography>
+          {editable ? (
+            <TextField
+              size="small"
+              fullWidth
+              sx={{ mt: 1 }}
+              label="Tên / SĐT khách (không bắt buộc)"
+              value={customerEdit ?? order.customerNote ?? ''}
+              onChange={(e) => setCustomerEdit(e.target.value)}
+              error={(customerEdit ?? '').trim().length > CUSTOMER_NOTE_MAX}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') saveCustomer();
+              }}
+              slotProps={{
+                input: {
+                  endAdornment:
+                    customerEdit !== null && customerEdit.trim() !== (order.customerNote ?? '') ? (
+                      <InputAdornment position="end">
+                        <IconButton
+                          size="small"
+                          aria-label="Lưu tên / SĐT khách"
+                          disabled={busy || customerEdit.trim().length > CUSTOMER_NOTE_MAX}
+                          onClick={saveCustomer}
+                        >
+                          <Iconify icon="eva:checkmark-fill" />
+                        </IconButton>
+                      </InputAdornment>
+                    ) : undefined,
+                },
+              }}
+            />
+          ) : (
+            order.customerNote && (
+              <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                Khách: {order.customerNote}
+              </Typography>
+            )
           )}
         </Stack>
       ) : (
@@ -510,10 +568,31 @@ export function OrderPanel({
             >
               Huỷ đơn
             </HintButton>
-            <HintButton hint="Thanh toán làm ở bước T6" variant="contained" disabled>
-              Thanh toán
+            <HintButton
+              disabled={!editable || !activeLines}
+              startIcon={<Iconify icon="solar:printer-minimalistic-bold" />}
+              onClick={() =>
+                print({
+                  order,
+                  shop,
+                  kind: 'bill',
+                  reprint: false,
+                  width: paperWidth,
+                })
+              }
+            >
+              In tạm tính
             </HintButton>
           </Box>
+          <Button
+            variant="contained"
+            size="large"
+            disabled={!editable || busy || !activeLines}
+            startIcon={<Iconify icon="solar:card-bold" />}
+            onClick={() => setDialog({ kind: 'pay' })}
+          >
+            Thanh toán {formatMoney(order.amountDue)}
+          </Button>
         </Stack>
       )}
     </Card>
@@ -532,7 +611,12 @@ export function OrderPanel({
         </Box>
       ) : (
         <>
-          <Tabs value={mobileTab} onChange={(_, v) => setMobileTab(v)} variant="fullWidth" sx={{ mb: 1.5 }}>
+          <Tabs
+            value={mobileTab}
+            onChange={(_, v) => setMobileTab(v)}
+            variant="fullWidth"
+            sx={{ mb: 1.5 }}
+          >
             <Tab value="menu" label="Thực đơn" />
             <Tab
               value="cart"
@@ -591,7 +675,8 @@ export function OrderPanel({
           current={discountOf(dialog.line ?? order)}
           onSubmit={(input) =>
             apply(
-              (o) => setOrderDiscount(o.id, { version: o.version, lineId: dialog.line?.id, ...input }),
+              (o) =>
+                setOrderDiscount(o.id, { version: o.version, lineId: dialog.line?.id, ...input }),
               input.kind ? 'Đã giảm giá' : 'Đã bỏ giảm giá'
             )
           }
@@ -603,9 +688,7 @@ export function OrderPanel({
         <MoveDialog
           groups={tableGroups}
           busyTableIds={busyTableIds}
-          onSubmit={(tableId) =>
-            apply((o) => moveOrder(o.id, o.version, tableId), 'Đã chuyển bàn')
-          }
+          onSubmit={(tableId) => apply((o) => moveOrder(o.id, o.version, tableId), 'Đã chuyển bàn')}
           onClose={() => setDialog(null)}
         />
       )}
@@ -614,9 +697,7 @@ export function OrderPanel({
         <ReasonDialog
           title={`Huỷ đơn ${order.code}`}
           description={
-            sent
-              ? 'Đơn đã có món gửi bếp: cần lý do, ghi vào nhật ký.'
-              : 'Đơn chưa có món gửi bếp.'
+            sent ? 'Đơn đã có món gửi bếp: cần lý do, ghi vào nhật ký.' : 'Đơn chưa có món gửi bếp.'
           }
           confirmLabel="Huỷ đơn"
           reasonRequired={sent}
@@ -627,6 +708,29 @@ export function OrderPanel({
           onClose={() => setDialog(null)}
         />
       )}
+
+      {dialog?.kind === 'pay' && order && (
+        <PaymentDialog
+          order={order}
+          shop={shop}
+          onPaid={(saved) => {
+            mutate(saved, { revalidate: false });
+            onChanged();
+          }}
+          onConflict={(e) => {
+            setDialog(null);
+            fail(e);
+          }}
+          onClose={() => {
+            const paid = order.status !== 'open';
+            setDialog(null);
+            // Trả xong: về màn bán hàng (đơn đã đóng).
+            if (paid) onBack();
+          }}
+        />
+      )}
+
+      {printer}
     </Box>
   );
 }
@@ -738,7 +842,11 @@ function LineRow({
       </Typography>
       {editable && !isVoid && (
         <>
-          <IconButton size="small" aria-label="Thao tác món" onClick={(e) => setAnchor(e.currentTarget)}>
+          <IconButton
+            size="small"
+            aria-label="Thao tác món"
+            onClick={(e) => setAnchor(e.currentTarget)}
+          >
             <Iconify icon="eva:more-vertical-fill" />
           </IconButton>
           <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)}>

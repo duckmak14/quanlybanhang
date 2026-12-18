@@ -78,6 +78,7 @@ fn api() -> Router<AppState> {
         .route("/orders/{id}/pay", post(payments::pay))
         .route("/orders/{id}/void", post(payments::void_order))
         .route("/orders/{id}/prints", post(payments::print_receipt))
+        .route("/orders/{id}/customer", post(orders::update_customer))
         .route("/audit-log", get(audit_log::list))
         // Nền tảng.
         .route("/platform/auth/login", post(platform::login))

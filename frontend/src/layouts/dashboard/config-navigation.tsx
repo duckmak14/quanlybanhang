@@ -54,6 +54,16 @@ export function useNavData() {
             path: paths.dashboard.tables,
             icon: icon('solar:widget-bold-duotone'),
           },
+          {
+            title: 'Ca thu ngân',
+            path: paths.dashboard.shift,
+            icon: icon('solar:wallet-money-bold-duotone'),
+          },
+          {
+            title: 'Hoá đơn',
+            path: paths.dashboard.orders,
+            icon: icon('solar:bill-list-bold-duotone'),
+          },
         ],
       },
       // Chỉ Chủ quán quản lý tài khoản, quán, nhật ký (backend cũng chặn API).
