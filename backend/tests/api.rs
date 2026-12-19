@@ -2792,3 +2792,96 @@ async fn kitchen_is_isolated() {
     let (_, board) = kitchen(&ctx, &a.owner_token, &shop_a, &menu_a.station).await;
     assert_eq!(board["pending"][0]["lines"][0]["id"], line.as_str());
 }
+
+// ----------------------------------------------------------------------
+// Sửa tên / SĐT khách của đơn đang mở (docs/plans/orders.md, việc T6).
+
+#[tokio::test]
+async fn order_customer_note_is_editable() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let b = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let staff = user_token(&ctx, &a, "nv1", "Staff", vec![&shop]).await;
+    let order = takeaway_order(&ctx, &staff, &shop, &menu).await;
+    assert_eq!(order["customerNote"], Value::Null);
+
+    // Nhân viên sửa được; version tăng.
+    let (status, edited) = order_action(
+        &ctx,
+        &staff,
+        &order,
+        "customer",
+        json!({ "version": 1, "customerNote": "  Chị Lan 0901234567 " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["customerNote"], "Chị Lan 0901234567");
+    assert_eq!(edited["version"], 2);
+
+    // Version cũ → 409; quá 100 ký tự → 400.
+    let (status, _) = order_action(
+        &ctx,
+        &staff,
+        &order,
+        "customer",
+        json!({ "version": 1, "customerNote": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let long = "x".repeat(101);
+    let (status, _) = order_action(
+        &ctx,
+        &staff,
+        &order,
+        "customer",
+        json!({ "version": 2, "customerNote": long }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Chuỗi rỗng là xoá.
+    let (status, cleared) = order_action(
+        &ctx,
+        &staff,
+        &order,
+        "customer",
+        json!({ "version": 2, "customerNote": "" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["customerNote"], Value::Null);
+    assert_eq!(cleared["version"], 3);
+
+    // Cửa hàng khác: 404.
+    let (status, _) = order_action(
+        &ctx,
+        &b.owner_token,
+        &order,
+        "customer",
+        json!({ "version": 3, "customerNote": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Đơn đã trả: khoá (409).
+    let (status, paid) = order_action(
+        &ctx,
+        &staff,
+        &order,
+        "pay",
+        json!({ "version": 3, "payments": [{ "method": "transfer", "amount": 30000 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{paid}");
+    let (status, _) = order_action(
+        &ctx,
+        &staff,
+        &order,
+        "customer",
+        json!({ "version": paid["version"], "customerNote": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}

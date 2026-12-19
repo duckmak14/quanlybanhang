@@ -506,3 +506,9 @@ export async function setKitchenOrderDone(orderId: string, stationId: string) {
   const res = await axios.post<{ done: number }>(endpoints.kitchen.orderDone(orderId), { stationId });
   return res.data.done;
 }
+
+/** Sửa tên / SĐT khách của đơn đang mở (mọi người ở quán); `''` là xoá. */
+export async function updateOrderCustomer(id: string, version: number, customerNote: string) {
+  const res = await axios.post<Order>(endpoints.orders.customer(id), { version, customerNote });
+  return res.data;
+}

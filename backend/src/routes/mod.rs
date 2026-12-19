@@ -83,6 +83,7 @@ fn api() -> Router<AppState> {
         .route("/shops/{id}/kitchen", get(kitchen::list))
         .route("/orders/{id}/done", post(kitchen::set_order_done))
         .route("/orders/{id}/lines/{line_id}/done", post(kitchen::set_line_done))
+        .route("/orders/{id}/customer", post(orders::update_customer))
         .route("/audit-log", get(audit_log::list))
         // Nền tảng.
         .route("/platform/auth/login", post(platform::login))

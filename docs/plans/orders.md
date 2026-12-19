@@ -145,6 +145,7 @@ giảm dòng; đơn = Σ dòng chưa huỷ − giảm cả đơn. Giảm % làm 
 | T2 | `GET /api/shops/{id}/orders?status=open`, `POST /api/shops/{id}/orders`, `GET /api/orders/{id}`, `POST /api/orders/{id}/lines`, `PATCH`/`DELETE /api/orders/{id}/lines/{lineId}` (chỉ món `new`), `POST /api/orders/{id}/send`, `POST /api/orders/{id}/lines/{lineId}/void`, `POST /api/orders/{id}/discount`, `POST /api/orders/{id}/move`, `POST /api/orders/{id}/cancel`. Mọi thao tác sửa gửi `version` |
 | T3 | `GET /api/shops/{id}/shift`, `POST /api/shops/{id}/shift/open`, `POST /api/shops/{id}/shift/close`, `GET /api/shops/{id}/shifts` (Quản lý+), `POST /api/orders/{id}/pay`, `POST /api/orders/{id}/void` (huỷ hoá đơn), `POST /api/orders/{id}/prints`, `GET /api/shops/{id}/orders/history` |
 | T4 | `GET /api/shops/{id}/kitchen?stationId=`, `POST /api/orders/{id}/lines/{lineId}/done` (`{ done: bool }`), `POST /api/orders/{id}/done` (`{ stationId }`, xong cả đơn) |
+| T6 | `POST /api/orders/{id}/customer` (`{ version, customerNote }`): sửa tên / SĐT khách của đơn đang mở, mọi người ở quán |
 
 `shopId` trong đường dẫn chỉ chọn quán trong cửa hàng của phiên (`require_shop`); `tenant_id` chỉ từ JWT.
 
@@ -170,6 +171,51 @@ Chi tiết T5 đã làm (`sections/pos/`, chỉ frontend), các điểm giao di�
 - Điện thoại (< `md`): hai tab Thực đơn / Đơn; màn rộng: hai cột. Đơn đang mở giữ trong state (không đổi URL).
 - Nhân viên: nút Giảm giá, Huỷ món đã gửi, Huỷ đơn đã có món gửi bị khoá (Q8, Q25), có gợi ý "Cần Quản lý".
 - Tên / SĐT khách chỉ nhập được **lúc tạo đơn** (API T2 chưa có đường sửa `customerNote`); sau đó chỉ hiển thị.
+  → T6 thêm `POST /api/orders/{id}/customer`: đơn đang mở sửa được ô khách.
+
+Chi tiết T6 đã làm (`sections/checkout/`, `sections/shift/`, `sections/invoice/`; backend chỉ thêm API sửa khách, không
+migration), các điểm tự chốt:
+- API sửa khách: `customerNote` ≤ 100 ký tự, rỗng / `null` là xoá; `version` +1; đơn đã đóng / version lệch → 409.
+  **Không ghi nhật ký** (giống lúc tạo đơn; tránh lưu SĐT khách vào `audit_log`). Màn đơn: ô khách sửa tại chỗ, bấm ✓
+  hoặc Enter để lưu.
+- Thư viện QR: `qrcode-generator` 2.0.4 (MIT, không phụ thuộc gói nào, có sẵn kiểu TS); vẽ SVG ngay trên máy, mức sửa lỗi
+  M, viền trắng 4 ô. Chuỗi VietQR dựng bằng hàm thuần `sections/checkout/vietqr.ts` (EMVCo: `00` `01` `38` (GUID NAPAS
+  `A000000727`, BIN + số tài khoản, dịch vụ `QRIBFTTA`) `53=704` `54` `58=VN` `62-08` nội dung, `63` CRC-16/CCITT-FALSE).
+  Có số tiền → QR động `010212`. Nội dung = mã đơn, bỏ dấu, chỉ giữ `A-Z a-z 0-9 - khoảng trắng`, ≤ 25 ký tự. Không có
+  trường `59` (tên chủ tài khoản hiện bằng chữ cạnh QR).
+- Dialog Thanh toán: mặc định một khoản tiền mặt = số còn phải trả. "Thêm khoản" điền sẵn số còn thiếu, phương thức chuyển
+  khoản (nếu đã có khoản chuyển khoản thì tiền mặt). Tổng các khoản phải bằng đúng số phải trả; tiền khách đưa dư nhập ở ô
+  "Khách đưa" của khoản tiền mặt (không nhập thừa vào số tiền khoản). Gợi ý tiền khách đưa: vừa đủ + làm tròn lên theo
+  10k / 20k / 50k / 100k / 200k / 500k (tối đa 5 nút). Thiếu ca khi có khoản tiền mặt → cảnh báo + nút "Mở ca" (mở ca ngay
+  trong dialog). Lỗi khác hiện trong dialog đúng thông điệp server (ví dụ còn món chưa gửi ở đơn tại bàn); 409 → đóng
+  dialog, snackbar, tải lại đơn. Trả xong: hiện số tiền thối lớn, chọn khổ giấy, "In hoá đơn"; "Xong" về sơ đồ bàn.
+  Điện thoại: dialog toàn màn hình.
+- Chuyển khoản: QR theo số tiền **của khoản đó** (trả trộn thì QR phần chuyển khoản). Quán chưa khai tài khoản → báo,
+  ẩn QR, vẫn cho xác nhận (thu ngân tự kiểm tiền về, Q6).
+- In (Q29): khung in gắn cuối `<body>` (`.qlbh-print-root`), lúc in ẩn mọi thứ khác, `@page { size: 58|80mm auto }`,
+  gọi `window.print()`; không cần trang / route riêng. Khổ giấy lưu `localStorage` `qlbh.receiptWidth` (mặc định 80),
+  chọn ở màn Ca thu ngân, dialog trả xong và chi tiết hoá đơn. Phiếu: tên quán, địa chỉ, SĐT; tiêu đề "PHIẾU TẠM TÍNH" /
+  "HOÁ ĐƠN" / "HOÁ ĐƠN ĐÃ HUỶ"; "*** IN LẠI ***" khi server trả `reprint`; số `#n` cỡ lớn cho **đơn không có bàn** (quầy,
+  mang đi, giao hàng); mã đơn, bàn / loại, giờ (múi giờ cửa hàng), kênh, khách, thu ngân (người ghi khoản đầu); món (size,
+  tuỳ chọn, ghi chú, giảm dòng); tạm tính, giảm đơn, tổng; các khoản, khách đưa, tiền thối; khoản hoàn + lý do huỷ;
+  QR khi còn phải trả > 0 (tức phiếu tạm tính); lời chào cuối.
+- "In tạm tính" ở màn đơn (đơn đang mở, không gọi API ghi in). "In hoá đơn" sau khi trả / "In lại" ở màn Hoá đơn gọi
+  `POST …/prints` trước rồi mới in.
+- Màn **Ca thu ngân**: mở ca, ca đang mở (Quản lý+ thấy tiền hệ thống tính và tổng theo phương thức), chốt ca (đếm được +
+  ghi chú, không hiện số hệ thống). Quản lý+: bảng ca theo khoảng ngày làm việc (mặc định hôm nay), chênh lệch tô màu
+  (âm đỏ, dương vàng, 0 xanh). Nhân viên chốt xong chỉ thấy số mình đếm.
+- Màn **Hoá đơn**: Quản lý+ chọn khoảng ngày làm việc (mặc định hôm nay theo múi giờ + mốc đổi ngày); Nhân viên thấy đơn
+  đóng trong ca đang mở. Lọc nhanh: tất cả / đã thanh toán / đã huỷ hoá đơn / đơn huỷ; dòng tổng: số hoá đơn đã trả + doanh
+  thu (chỉ đơn `paid`). Bấm hoá đơn → xem mẫu phiếu, In / In lại, Huỷ hoá đơn (Quản lý+, lý do bắt buộc, nhắc cách hoàn).
+- Menu "Bán hàng" thêm **Ca thu ngân** `/dashboard/shift`, **Hoá đơn** `/dashboard/orders` (mọi vai trò).
+
+**In im lặng (không hiện hộp thoại in) ở máy quầy** — Chrome / Edge trên Windows:
+1. Đặt máy in hoá đơn (58 / 80 mm) làm **máy in mặc định** của Windows, khổ giấy đúng loại cuộn.
+2. Tạo lối tắt chạy trình duyệt với cờ `--kiosk-printing`, ví dụ
+   `"C:\Program Files\Google\Chrome\Application\chrome.exe" --kiosk-printing --app=https://<địa chỉ app>/dashboard/pos/`
+   (đóng hết cửa sổ Chrome cũ trước khi mở bằng lối tắt; cờ chỉ có tác dụng khi Chrome khởi động bằng nó).
+3. Mở bằng lối tắt, in thử một phiếu tạm tính; chọn khổ giấy ở màn Ca thu ngân cho khớp máy in.
+4. Lần đầu nên tắt "Headers and footers" và đặt lề "None" trong hộp thoại in thường (Chrome nhớ cho các lần in im lặng).
 
 ## 5. Kiểm (mỗi việc)
 - Test tích hợp với `TEST_DATABASE_URL` thật (DB `qlbh_test` trên `172.16.66.98:5433`, chuỗi kết nối ở `backend/.env.local`,

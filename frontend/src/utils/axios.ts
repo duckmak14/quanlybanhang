@@ -126,6 +126,8 @@ export const endpoints = {
     prints: (id: string) => `/api/orders/${id}/prints`,
     /** Lịch sử hoá đơn (`?from=&to=` ngày làm việc, Quản lý trở lên). */
     history: (shopId: string) => `/api/shops/${shopId}/orders/history`,
+    /** Sửa tên / SĐT khách của đơn đang mở. */
+    customer: (id: string) => `/api/orders/${id}/customer`,
   },
   shifts: {
     /** Ca đang mở của quán (`null` nếu chưa mở). */

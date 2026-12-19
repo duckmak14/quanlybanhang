@@ -1128,6 +1128,34 @@ pub async fn cancel(
     Ok(Json(dto))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomerInput {
+    version: i32,
+    customer_note: Option<String>,
+}
+
+/// Sửa tên / SĐT khách của đơn đang mở (Q31): mọi người ở quán; `null` / chuỗi rỗng là xoá.
+/// Không ghi nhật ký (giống lúc tạo đơn).
+pub async fn update_customer(
+    current: CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<CustomerInput>,
+) -> AppResult<Json<OrderDto>> {
+    let customer_note = optional_text(body.customer_note.as_deref(), 100, "Tên / SĐT khách tối đa 100 ký tự.")?;
+    let mut tx = db::tenant_tx(&state.pool, current.tenant_id).await?;
+    lock_open(&mut tx, &current, id, body.version).await?;
+    sqlx::query("UPDATE orders SET customer_note = $2, version = version + 1, updated_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(&customer_note)
+        .execute(&mut *tx)
+        .await?;
+    let dto = fetch_order(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(dto))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
