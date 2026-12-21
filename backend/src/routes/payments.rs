@@ -14,6 +14,7 @@ use crate::routes::orders::{
     SELECT_ORDER, STALE,
 };
 use crate::routes::shops::{require_shop, ShopAccess};
+use crate::routes::stock;
 use crate::state::AppState;
 use crate::validate::{self, bad};
 use axum::extract::{Path, Query, State};
@@ -470,6 +471,8 @@ pub async fn pay(
         .execute(&mut *tx)
         .await?;
     }
+    // Trừ kho theo công thức, cùng transaction (Q5, Q26): lỗi thì thanh toán không thành công.
+    stock::deduct_for_order(&mut tx, &current, id, order.shop_id).await?;
     if new_lines > 0 {
         sqlx::query(
             "UPDATE order_lines SET status = 'sent', sent_at = now(), updated_at = now() \
@@ -559,6 +562,8 @@ pub async fn void_order(
         .execute(&mut *tx)
         .await?;
     }
+    // Cộng lại kho đúng số đã trừ lúc thanh toán (Q19); đơn trả trước khi có kho thì không có gì để đảo.
+    stock::reverse_order(&mut tx, &current, id).await?;
     let total: i64 = sqlx::query_scalar(
         "UPDATE orders SET status = 'voided', cancel_reason = $2, version = version + 1, updated_at = now() \
          WHERE id = $1 RETURNING total",

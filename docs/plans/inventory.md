@@ -147,3 +147,39 @@ T1 trước; xong thì T2 và T3 song song; cuối là T4. Chỉ T1 tạo migrat
   `create/updateSupplier`, `saveRecipe(target, id, lines)`, `setStockMin` — chưa có màn hình (T3).
 - Migration đã chạy trên `qlbh_test` (có dữ liệu Giai đoạn 2) và trên schema trống mới tạo (role `qlbh` không có
   CREATEDB nên thử bằng `search_path` sang schema riêng, chạy đủ 6 migration từ đầu, rồi xoá schema).
+
+## 11. Chi tiết T2 đã làm (quyết định tự đưa ra, cho T4 dựa vào)
+- **Không thêm migration.** Đủ cột từ T1.
+- **`src/stock.rs`** (hàm thuần): `Stock::{receive, issue, surplus, count, reverse}` theo mục 3; làm tròn nửa xa số 0
+  qua `i128`. Thêm so với mục 3: sau mỗi biến động, tồn > 0 thì `last_cost_per_k = value × 1000 / quantity`
+  (kẹp ≥ 0, vì đảo phiếu có thể làm giá trị âm khi tồn dương); nhập mà tồn vẫn ≤ 0 thì `last_cost_per_k` = giá lô.
+  **Chuyển đến** dùng cùng luật nhập với thành tiền = giá trị quán gửi đã trừ (quán nhận đang dương: cộng đúng giá trị
+  đó; đang âm: theo Q17). `sale_usage` gom lượng theo (dòng món, nguyên liệu).
+- **Sổ kho** `routes::stock::Ledger`: `INSERT … ON CONFLICT DO NOTHING` rồi `SELECT … FOR UPDATE` mọi dòng tồn cần
+  dùng trong **một** câu, xếp theo `(ingredient_id, shop_id)` (cả phiếu chuyển 2 quán); biến động ghi một lệnh,
+  `created_at = clock_timestamp()` theo thứ tự ghi; `shop_stock` lưu ở `save` cùng transaction.
+- **Phiếu** (`routes/stock_docs.rs`): `PATCH` thay **toàn bộ** nội dung nháp (đầu phiếu + dòng; trường thiếu = trống),
+  không đổi loại. Dòng: nhập `inputQuantity` + `amount` (+ `unitId`), huỷ `inputQuantity` + `reason` (+ `note`, + `unitId`),
+  chuyển `inputQuantity` (+ `unitId`), kiểm `counted` theo đơn vị gốc (+ `note`, không có đơn vị nhập). Trường không
+  thuộc loại phiếu → 400. Nguyên liệu / NCC đã ngừng → 400 khi tạo / sửa nháp (hoàn tất không kiểm lại). Tối đa 200 dòng.
+  Phiếu nháp rỗng được; hoàn tất cần ≥ 1 dòng.
+- **Ghi lúc hoàn tất**: `stock_doc_lines.value` = `value_delta` đã ghi vào **quán phiếu** (âm = xuất; chuyển: số âm của
+  quán gửi). Kiểm: `expected` = số máy lúc hoàn tất, khớp thì không có biến động (`value = 0`); `quantity` để `null`.
+- **Quyền**: xem phiếu — làm ở quán phiếu, hoặc làm ở quán nhận khi phiếu chuyển đã hoàn tất / huỷ (nháp chuyển quán nhận
+  không thấy → 404). Danh sách `GET /shops/{id}/stock-docs` gồm cả phiếu chuyển đến (không nháp), lọc `kind`, `status`,
+  phân trang `page` / `pageSize` (≤ 200), trả `{items, total}` (không kèm `lines`). Sửa / xoá nháp: người tạo hoặc Quản lý
+  ở quán. Nhân viên không thấy `amount`, `value`, `totalAmount`, `totalValue`.
+- **API trả**: tạo / sửa / xem / hoàn tất / huỷ trả `StockDocDetail` (kèm `lines`); `DELETE` trả 204. Tồn:
+  `GET /shops/{id}/stock` mọi nguyên liệu (kể cả ngừng, xem `active`), `belowMin = minQuantity != null && quantity < min`,
+  giá vốn tên **`avgCostPerK`** (đồng / 1.000 đơn vị gốc, = `last_cost_per_k`) thay cho `avgCost` ở mục 5.
+  Thẻ kho trả `{items, total}`, mới nhất trước, kèm `balance` (tồn sau biến động), `valueBalance`, `docCode` /
+  `orderCode`; mặc định 50, tối đa 200 dòng mỗi trang.
+- **Thanh toán**: `deduct_for_order` chạy trong `pay` sau khi ghi khoản tiền, trước khi đổi trạng thái đơn; `void_order`
+  gọi `reverse_order` (không có `sale` thì bỏ qua). Tuỳ chọn lấy `optionId` trong JSON `order_lines.options`.
+- **Nhật ký**: `stock_doc.complete` (`kind`, `code`, `lines`, `totalValue`, `toShopId`), `stock_doc.cancel` (`reason`,
+  `status`), `stock_doc.delete` (`kind`, `code`, `lines`); `targetType = stock_doc`, nhãn "Mã phiếu · Quán".
+- Frontend (chưa có màn hình): kiểu `StockRow`, `StockMovement(+Kind, nhãn)`, `StockDoc`, `StockDocDetail`,
+  `StockDocLine`, `StockDocKind` / `StockDocStatus` / `WasteReason` (+ nhãn); `endpoints.stock.{list, movements}`,
+  `endpoints.stockDocs`; hook `useShopStock`, `useStockMovements`, `useStockDocs`, `useStockDoc`, hàm
+  `create/update/delete/complete/cancelStockDoc`.
+- `routes::audit_log::Page` đổi trường sang `pub` để dùng lại cho thẻ kho / danh sách phiếu.

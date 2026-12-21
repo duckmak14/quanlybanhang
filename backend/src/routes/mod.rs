@@ -10,6 +10,7 @@ mod recipes;
 mod shops;
 mod stations;
 mod stock;
+mod stock_docs;
 mod tables;
 mod tenant;
 mod users;
@@ -102,6 +103,18 @@ fn api() -> Router<AppState> {
         .route("/variants/{id}/recipe", put(recipes::put_variant_recipe))
         .route("/options/{id}/recipe", put(recipes::put_option_recipe))
         .route("/shops/{id}/stock/{ingredient_id}", patch(stock::set_min))
+        // Kho: tồn, thẻ kho, phiếu kho.
+        .route("/shops/{id}/stock", get(stock::list))
+        .route("/shops/{id}/stock/{ingredient_id}/movements", get(stock::movements))
+        .route("/shops/{id}/stock-docs", get(stock_docs::list).post(stock_docs::create))
+        .route(
+            "/stock-docs/{id}",
+            get(stock_docs::get_doc)
+                .patch(stock_docs::update)
+                .delete(stock_docs::delete),
+        )
+        .route("/stock-docs/{id}/complete", post(stock_docs::complete))
+        .route("/stock-docs/{id}/cancel", post(stock_docs::cancel))
         .route("/audit-log", get(audit_log::list))
         // Nền tảng.
         .route("/platform/auth/login", post(platform::login))

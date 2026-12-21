@@ -563,3 +563,149 @@ export type Recipes = {
 
 /** PATCH /api/shops/{id}/stock/{ingredientId}. */
 export type StockMin = { shopId: string; ingredientId: string; minQuantity: number | null };
+
+// ----------------------------------------------------------------------
+// Kho (Giai đoạn 3a, T2): tồn theo quán, thẻ kho, phiếu kho.
+
+/** GET /api/shops/{id}/stock: một dòng mỗi nguyên liệu (kể cả đã ngừng, xem `active`). */
+export type StockRow = {
+  ingredientId: string;
+  name: string;
+  baseUnit: BaseUnit;
+  active: boolean;
+  /** Đơn vị gốc; âm được (bán khi hết hàng). */
+  quantity: number;
+  minQuantity: number | null;
+  /** Có mức tối thiểu và tồn dưới mức: tô đỏ. */
+  belowMin: boolean;
+  /** Giá trị tồn (đồng): `null` với Nhân viên. */
+  value: number | null;
+  /** Giá vốn, đồng / 1.000 đơn vị gốc (kg, l, 1.000 cái): `null` với Nhân viên. */
+  avgCostPerK: number | null;
+};
+
+export type StockMovementKind =
+  | 'receipt'
+  | 'sale'
+  | 'sale_reversal'
+  | 'waste'
+  | 'count'
+  | 'transfer_out'
+  | 'transfer_in'
+  | 'doc_reversal';
+
+export const STOCK_MOVEMENT_LABELS: Record<StockMovementKind, string> = {
+  receipt: 'Nhập kho',
+  sale: 'Bán',
+  sale_reversal: 'Huỷ hoá đơn',
+  waste: 'Huỷ / hao hụt',
+  count: 'Kiểm kho',
+  transfer_out: 'Chuyển đi',
+  transfer_in: 'Chuyển đến',
+  doc_reversal: 'Huỷ phiếu',
+};
+
+/** Một dòng thẻ kho (GET /api/shops/{id}/stock/{ingredientId}/movements, mới nhất trước). */
+export type StockMovement = {
+  id: string;
+  kind: StockMovementKind;
+  quantityDelta: number;
+  /** Tồn sau biến động này. */
+  balance: number;
+  /** `null` với Nhân viên. */
+  valueDelta: number | null;
+  valueBalance: number | null;
+  docId: string | null;
+  docCode: string | null;
+  docKind: StockDocKind | null;
+  orderId: string | null;
+  orderCode: string | null;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+};
+
+export type StockDocKind = 'receipt' | 'waste' | 'count' | 'transfer';
+
+export const STOCK_DOC_KIND_LABELS: Record<StockDocKind, string> = {
+  receipt: 'Nhập kho',
+  waste: 'Huỷ / hao hụt',
+  count: 'Kiểm kho',
+  transfer: 'Chuyển quán',
+};
+
+export type StockDocStatus = 'draft' | 'done' | 'cancelled';
+
+export const STOCK_DOC_STATUS_LABELS: Record<StockDocStatus, string> = {
+  draft: 'Nháp',
+  done: 'Đã hoàn tất',
+  cancelled: 'Đã huỷ',
+};
+
+export type WasteReason = 'spoiled' | 'expired' | 'spilled' | 'remade' | 'other';
+
+export const WASTE_REASON_LABELS: Record<WasteReason, string> = {
+  spoiled: 'Hỏng',
+  expired: 'Hết hạn',
+  spilled: 'Đổ / vỡ',
+  remade: 'Làm lại',
+  other: 'Khác',
+};
+
+export type StockDocLine = {
+  id: string;
+  ingredientId: string;
+  ingredientName: string;
+  baseUnit: BaseUnit;
+  /** Đơn vị nhập chụp lúc ghi (`null`: đơn vị gốc). */
+  unitName: string | null;
+  unitFactor: number;
+  inputQuantity: number | null;
+  /** Đơn vị gốc (`inputQuantity × unitFactor`); phiếu kiểm: `null`. */
+  quantity: number | null;
+  /** Thành tiền (phiếu nhập); `null` với Nhân viên. */
+  amount: number | null;
+  /** Phiếu kiểm: đếm được / số máy lúc hoàn tất. */
+  counted: number | null;
+  expected: number | null;
+  reason: WasteReason | null;
+  note: string | null;
+  /** Giá trị đã ghi vào kho quán phiếu lúc hoàn tất (âm = xuất); `null` với Nhân viên hoặc chưa hoàn tất. */
+  value: number | null;
+};
+
+export type StockDoc = {
+  id: string;
+  shopId: string;
+  shopName: string;
+  kind: StockDocKind;
+  /** `NK|HH|KK|CK-<mã quán>-yyyymmdd-001`. */
+  code: string;
+  businessDate: string;
+  status: StockDocStatus;
+  toShopId: string | null;
+  toShopName: string | null;
+  supplierId: string | null;
+  supplierName: string | null;
+  supplierInvoiceNo: string | null;
+  supplierInvoiceDate: string | null;
+  note: string | null;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+  completedBy: string | null;
+  completedByName: string | null;
+  completedAt: string | null;
+  cancelledBy: string | null;
+  cancelledByName: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  lineCount: number;
+  /** `null` với Nhân viên. */
+  totalAmount: number | null;
+  totalValue: number | null;
+};
+
+/** Một phiếu (GET / POST / PATCH /api/stock-docs/...): kèm dòng. */
+export type StockDocDetail = StockDoc & { lines: StockDocLine[] };
