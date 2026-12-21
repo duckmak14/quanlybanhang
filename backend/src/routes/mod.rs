@@ -1,12 +1,15 @@
 mod audit_log;
 mod auth;
+mod ingredients;
 mod kitchen;
 mod menu;
 mod orders;
 mod payments;
 mod platform;
+mod recipes;
 mod shops;
 mod stations;
+mod stock;
 mod tables;
 mod tenant;
 mod users;
@@ -84,6 +87,21 @@ fn api() -> Router<AppState> {
         .route("/orders/{id}/done", post(kitchen::set_order_done))
         .route("/orders/{id}/lines/{line_id}/done", post(kitchen::set_line_done))
         .route("/orders/{id}/customer", post(orders::update_customer))
+        // Kho: nguyên liệu, nhà cung cấp, công thức, mức tồn tối thiểu.
+        .route(
+            "/ingredients",
+            get(ingredients::list_ingredients).post(ingredients::create_ingredient),
+        )
+        .route("/ingredients/{id}", patch(ingredients::update_ingredient))
+        .route(
+            "/suppliers",
+            get(ingredients::list_suppliers).post(ingredients::create_supplier),
+        )
+        .route("/suppliers/{id}", patch(ingredients::update_supplier))
+        .route("/recipes", get(recipes::list))
+        .route("/variants/{id}/recipe", put(recipes::put_variant_recipe))
+        .route("/options/{id}/recipe", put(recipes::put_option_recipe))
+        .route("/shops/{id}/stock/{ingredient_id}", patch(stock::set_min))
         .route("/audit-log", get(audit_log::list))
         // Nền tảng.
         .route("/platform/auth/login", post(platform::login))

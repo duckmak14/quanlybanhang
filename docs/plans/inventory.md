@@ -114,3 +114,36 @@ T1 trước; xong thì T2 và T3 song song; cuối là T4. Chỉ T1 tạo migrat
 28. **Xoá phiếu nháp** (chưa đụng kho) được xoá hẳn? ➡️ **Có**, có ghi nhật ký.
 29. **Chuyển quán**: Quản lý chỉ cần được gán ở quán **gửi**? ➡️ **Có** (quán nhận thấy phiếu trong thẻ kho).
 30. **Chia việc** T1 → (T2 ∥ T3) → T4 như mục 8? ➡️ **Đồng ý**.
+
+## 10. Chi tiết T1 đã làm (quyết định tự đưa ra, cho T2 / T3 dựa vào)
+- **Migration** `20261222000000_inventory.sql`: đủ 9 bảng mục 2, RLS ENABLE + FORCE + `tenant_isolation`, khoá duy nhất
+  và khoá ngoại kèm `tenant_id`. Thêm so với bảng mục 2: `stock_docs.business_date` (ngày làm việc của mã phiếu),
+  `sort_order` ở `ingredient_units` / `recipe_lines` / `stock_doc_lines`.
+- **`stock_movements` chỉ INSERT**: trigger `BEFORE UPDATE OR DELETE` (từng dòng) + `BEFORE TRUNCATE` báo lỗi
+  `restrict_violation`. Không dùng REVOKE vì role app là chủ bảng (tự cấp lại được). FK tới `tenants` không CASCADE.
+  FK `(tenant_id, shop_id, ingredient_id) → shop_stock`: T2 phải `INSERT … ON CONFLICT DO NOTHING` dòng tồn trước khi ghi.
+- Ràng buộc DB T2 cần theo: movement `sale` / `sale_reversal` có `order_id` + `order_line_id`, không `doc_id`; loại khác
+  có `doc_id`. `stock_docs`: `to_shop_id` chỉ khi `transfer` và khác `shop_id`; trường NCC chỉ khi `receipt`;
+  `draft` không có trường hoàn tất / huỷ, `done` có `completed_*`, `cancelled` có đủ `completed_*` + `cancelled_*` +
+  `cancel_reason` (phiếu nháp không "huỷ" mà xoá). Dòng phiếu: `reason = 'other'` bắt buộc `note`; xoá phiếu xoá dòng
+  (CASCADE), nhưng phiếu có movement trỏ tới thì FK chặn xoá.
+- **Q15**: chặn đổi `baseUnit` khi đã có `stock_movements` **hoặc** `stock_doc_lines` (kể cả phiếu nháp, vì số lượng
+  dòng nháp đã theo đơn vị gốc). Công thức không chặn đổi đơn vị (Chủ quán tự sửa lượng).
+- **Q23**: chặn ngừng dùng khi nguyên liệu còn trong bất kỳ dòng công thức nào (kể cả size / tuỳ chọn đã ngừng bán).
+  PUT công thức từ chối nguyên liệu đã ngừng. Hai thao tác khoá dòng `ingredients` (FOR UPDATE / FOR SHARE) nên không đua.
+- **Đơn vị nhập**: PATCH `units` thay cả danh sách (xoá + thêm lại, id mới); nhật ký so theo tên + hệ số. Hệ số 2–10⁹,
+  tối đa 20 đơn vị, tên ≤ 30 ký tự, không trùng (không phân biệt hoa thường).
+- **Công thức**: lượng 1–10⁹ (đơn vị gốc), tối đa 50 dòng, không trùng nguyên liệu. `GET /api/recipes` trả mọi món /
+  nhóm kể cả đã ngừng, mỗi size / tuỳ chọn có `hasRecipe` + `lines` (kèm `ingredientName`, `baseUnit`). Nhật ký
+  `recipe.update`, `targetType` = `item_variant` / `option`, nhãn "Món / Size" hoặc "Nhóm / Tuỳ chọn",
+  `changes.lines.{from,to}`.
+- **Mức tối thiểu**: `PATCH /api/shops/{id}/stock/{ingredientId}` `{minQuantity: number | null}` (0–10¹², `null` bỏ),
+  `require_shop(Manage)`; trả `{shopId, ingredientId, minQuantity}`. Nhật ký `stock.min`, `targetType = ingredient`,
+  nhãn "Quán / Nguyên liệu", `changes.minQuantity`.
+- **Quyền**: thêm `CurrentUser::require_manager()` (Chủ quán / Quản lý, không xét quán) cho GET NCC, GET công thức.
+- Route ở `routes/ingredients.rs` (nguyên liệu + NCC), `routes/recipes.rs`, `routes/stock.rs` (T2 thêm xem tồn / thẻ kho
+  vào đây). Frontend: kiểu `Ingredient`, `Supplier`, `Recipes`, `RecipeTarget`, `StockMin`, `BaseUnit` (+ nhãn);
+  hook `useIngredients`, `useSuppliers(enabled)`, `useRecipes(enabled)`, hàm `create/updateIngredient`,
+  `create/updateSupplier`, `saveRecipe(target, id, lines)`, `setStockMin` — chưa có màn hình (T3).
+- Migration đã chạy trên `qlbh_test` (có dữ liệu Giai đoạn 2) và trên schema trống mới tạo (role `qlbh` không có
+  CREATEDB nên thử bằng `search_path` sang schema riêng, chạy đủ 6 migration từ đầu, rồi xoá schema).

@@ -9,7 +9,11 @@ import type {
   Shop,
   Order,
   Tenant,
+  Recipes,
   Station,
+  BaseUnit,
+  Supplier,
+  StockMin,
   UserRole,
   ShopItem,
   ShopMenu,
@@ -17,11 +21,13 @@ import type {
   OrderType,
   UserAdmin,
   CashShift,
+  Ingredient,
   AuditEntry,
   ShopTables,
   OptionGroup,
   DiningTable,
   ServiceMode,
+  RecipeTarget,
   DiscountKind,
   MenuCategory,
   PaymentInput,
@@ -510,5 +516,88 @@ export async function setKitchenOrderDone(orderId: string, stationId: string) {
 /** Sửa tên / SĐT khách của đơn đang mở (mọi người ở quán); `''` là xoá. */
 export async function updateOrderCustomer(id: string, version: number, customerNote: string) {
   const res = await axios.post<Order>(endpoints.orders.customer(id), { version, customerNote });
+  return res.data;
+}
+
+// ----------------------------------------------------------------------
+// Kho: nguyên liệu (xem: mọi người; sửa: Chủ quán), nhà cung cấp (xem: Quản lý trở lên; sửa: Chủ quán),
+// công thức (xem: Quản lý trở lên; sửa: Chủ quán), mức tồn tối thiểu (Quản lý được gán quán / Chủ quán).
+
+export function useIngredients() {
+  const { data, isLoading, mutate } = useSWR<Ingredient[]>(endpoints.ingredients.list, fetcher);
+  return { ingredients: data ?? [], isLoading, mutate };
+}
+
+/** Tạo: `name`, `baseUnit` bắt buộc. Sửa: trường thiếu giữ nguyên; `units` có thì thay cả danh sách. */
+export type IngredientInput = {
+  name: string;
+  baseUnit: BaseUnit;
+  active: boolean;
+  units: { name: string; factor: number }[];
+};
+
+export async function createIngredient(
+  input: Omit<IngredientInput, 'active'> & { active?: boolean }
+) {
+  const res = await axios.post<Ingredient>(endpoints.ingredients.list, input);
+  return res.data;
+}
+
+export async function updateIngredient(id: string, input: Partial<IngredientInput>) {
+  const res = await axios.patch<Ingredient>(endpoints.ingredients.details(id), input);
+  return res.data;
+}
+
+/** `enabled = false` (Nhân viên): không gọi API, tránh 403. */
+export function useSuppliers(enabled: boolean) {
+  const { data, isLoading, mutate } = useSWR<Supplier[]>(
+    enabled ? endpoints.suppliers.list : null,
+    fetcher
+  );
+  return { suppliers: data ?? [], isLoading, mutate };
+}
+
+/** Sửa: trường thiếu giữ nguyên; `phone` / `note` gửi chuỗi rỗng là xoá. */
+export type SupplierInput = { name: string; phone: string; note: string; active: boolean };
+
+export async function createSupplier(input: Partial<SupplierInput> & { name: string }) {
+  const res = await axios.post<Supplier>(endpoints.suppliers.list, input);
+  return res.data;
+}
+
+export async function updateSupplier(id: string, input: Partial<SupplierInput>) {
+  const res = await axios.patch<Supplier>(endpoints.suppliers.details(id), input);
+  return res.data;
+}
+
+/** `enabled = false` (Nhân viên): không gọi API. */
+export function useRecipes(enabled: boolean) {
+  const { data, isLoading, mutate } = useSWR<Recipes>(
+    enabled ? endpoints.recipes.list : null,
+    fetcher
+  );
+  return { recipes: data, isLoading, mutate };
+}
+
+/** Thay cả công thức của một size (`variant`) hoặc một tuỳ chọn (`option`); danh sách rỗng = bỏ công thức. */
+export async function saveRecipe(
+  target: 'variant' | 'option',
+  id: string,
+  lines: { ingredientId: string; quantity: number }[]
+) {
+  const url = target === 'variant' ? endpoints.recipes.variant(id) : endpoints.recipes.option(id);
+  const res = await axios.put<RecipeTarget>(url, { lines });
+  return res.data;
+}
+
+/** `minQuantity = null`: bỏ mức tối thiểu. */
+export async function setStockMin(
+  shopId: string,
+  ingredientId: string,
+  minQuantity: number | null
+) {
+  const res = await axios.patch<StockMin>(endpoints.stock.min(shopId, ingredientId), {
+    minQuantity,
+  });
   return res.data;
 }

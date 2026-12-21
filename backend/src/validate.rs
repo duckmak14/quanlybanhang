@@ -276,9 +276,86 @@ pub fn check_day_start_hour(hour: i16) -> Result<i16, &'static str> {
     }
 }
 
+/// Đơn vị gốc của nguyên liệu (Q15): `g`, `ml`, `pcs`.
+pub fn normalize_base_unit(value: &str) -> Result<String, &'static str> {
+    match value {
+        "g" | "ml" | "pcs" => Ok(value.to_owned()),
+        _ => Err("Đơn vị gốc chỉ gồm g, ml hoặc pcs."),
+    }
+}
+
+/// Tên đơn vị nhập ("bao", "thùng"): 1–30 ký tự.
+pub fn normalize_unit_name(value: &str) -> Result<String, &'static str> {
+    normalize_text(
+        value,
+        30,
+        "Tên đơn vị không được để trống.",
+        "Tên đơn vị tối đa 30 ký tự.",
+    )
+}
+
+/// Hệ số đơn vị nhập so với đơn vị gốc: số nguyên 2–1.000.000.000.
+pub fn check_unit_factor(factor: i64) -> Result<i32, &'static str> {
+    if (2..=1_000_000_000).contains(&factor) {
+        Ok(factor as i32)
+    } else {
+        Err("Hệ số đơn vị phải là số nguyên từ 2 đến 1.000.000.000.")
+    }
+}
+
+/// Lượng nguyên liệu trong một dòng công thức (đơn vị gốc): 1–1.000.000.000.
+pub fn check_recipe_quantity(quantity: i64) -> Result<i64, &'static str> {
+    if (1..=1_000_000_000).contains(&quantity) {
+        Ok(quantity)
+    } else {
+        Err("Lượng trong công thức phải là số nguyên từ 1 đến 1.000.000.000 (đơn vị gốc).")
+    }
+}
+
+/// Mức tồn tối thiểu (đơn vị gốc): 0–1.000.000.000.000.
+pub fn check_min_quantity(quantity: i64) -> Result<i64, &'static str> {
+    if (0..=1_000_000_000_000).contains(&quantity) {
+        Ok(quantity)
+    } else {
+        Err("Mức tồn tối thiểu phải từ 0 đến 1.000.000.000.000.")
+    }
+}
+
+/// Ghi chú ngắn tuỳ chọn, tối đa 200 ký tự; rỗng → `None`.
+pub fn normalize_note(value: Option<&str>) -> Result<Option<String>, &'static str> {
+    optional(value)
+        .map(|v| normalize_text(v, 200, "", "Ghi chú tối đa 200 ký tự."))
+        .transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inventory_inputs() {
+        for unit in ["g", "ml", "pcs"] {
+            assert_eq!(normalize_base_unit(unit), Ok(unit.to_owned()));
+        }
+        for bad in ["kg", "G", "", "l"] {
+            assert!(normalize_base_unit(bad).is_err(), "{bad}");
+        }
+        assert_eq!(normalize_unit_name(" bao "), Ok("bao".to_owned()));
+        assert!(normalize_unit_name(" ").is_err());
+        assert!(normalize_unit_name(&"a".repeat(31)).is_err());
+        assert_eq!(check_unit_factor(25_000), Ok(25_000));
+        for bad in [0, 1, -5, 1_000_000_001] {
+            assert!(check_unit_factor(bad).is_err(), "{bad}");
+        }
+        assert_eq!(check_recipe_quantity(1), Ok(1));
+        assert!(check_recipe_quantity(0).is_err());
+        assert!(check_recipe_quantity(1_000_000_001).is_err());
+        assert_eq!(check_min_quantity(0), Ok(0));
+        assert!(check_min_quantity(-1).is_err());
+        assert_eq!(normalize_note(Some("  ")), Ok(None));
+        assert_eq!(normalize_note(Some(" giao sáng ")), Ok(Some("giao sáng".to_owned())));
+        assert!(normalize_note(Some(&"a".repeat(201))).is_err());
+    }
 
     #[test]
     fn shop_settings() {

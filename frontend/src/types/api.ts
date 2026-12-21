@@ -491,3 +491,75 @@ export type KitchenBoard = {
   /** Món xong trong 30 phút gần nhất (hoàn tác được); đơn xong gần nhất trước. */
   done: KitchenOrder[];
 };
+
+// ----------------------------------------------------------------------
+// Kho (Giai đoạn 3a): nguyên liệu, nhà cung cấp, công thức, mức tồn tối thiểu.
+
+/** Đơn vị gốc cố định (số lượng lưu số nguyên theo đơn vị này); hiển thị tự đổi kg / l. */
+export type BaseUnit = 'g' | 'ml' | 'pcs';
+
+export const BASE_UNIT_LABELS: Record<BaseUnit, string> = { g: 'g', ml: 'ml', pcs: 'cái' };
+
+/** Đơn vị nhập: `factor` đơn vị gốc trong một đơn vị ("bao" = 25.000 g). */
+export type IngredientUnit = { id: string; name: string; factor: number };
+
+export type Ingredient = {
+  id: string;
+  name: string;
+  /** Không đổi được khi nguyên liệu đã có trong phiếu kho / biến động kho. */
+  baseUnit: BaseUnit;
+  sortOrder: number;
+  /** Ngừng dùng: ẩn khỏi phiếu mới; không ngừng được khi còn trong công thức. */
+  active: boolean;
+  units: IngredientUnit[];
+};
+
+export type Supplier = {
+  id: string;
+  name: string;
+  phone: string | null;
+  note: string | null;
+  active: boolean;
+};
+
+export type RecipeLine = {
+  ingredientId: string;
+  ingredientName: string;
+  baseUnit: BaseUnit;
+  /** Theo đơn vị gốc của nguyên liệu. */
+  quantity: number;
+};
+
+/** Một size của món hoặc một tuỳ chọn, cùng công thức. */
+export type RecipeTarget = {
+  id: string;
+  name: string;
+  active: boolean;
+  /** Chưa có công thức: vẫn bán, chỉ không trừ kho. */
+  hasRecipe: boolean;
+  lines: RecipeLine[];
+};
+
+export type RecipeItem = {
+  id: string;
+  categoryId: string;
+  name: string;
+  active: boolean;
+  variants: RecipeTarget[];
+};
+
+export type RecipeOptionGroup = {
+  id: string;
+  name: string;
+  active: boolean;
+  options: RecipeTarget[];
+};
+
+/** GET /api/recipes (Quản lý trở lên): mọi món / nhóm tuỳ chọn, kể cả đã ngừng. */
+export type Recipes = {
+  items: RecipeItem[];
+  optionGroups: RecipeOptionGroup[];
+};
+
+/** PATCH /api/shops/{id}/stock/{ingredientId}. */
+export type StockMin = { shopId: string; ingredientId: string; minQuantity: number | null };

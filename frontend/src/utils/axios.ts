@@ -129,6 +129,23 @@ export const endpoints = {
     /** Sửa tên / SĐT khách của đơn đang mở. */
     customer: (id: string) => `/api/orders/${id}/customer`,
   },
+  ingredients: {
+    list: '/api/ingredients',
+    details: (id: string) => `/api/ingredients/${id}`,
+  },
+  suppliers: {
+    list: '/api/suppliers',
+    details: (id: string) => `/api/suppliers/${id}`,
+  },
+  recipes: {
+    list: '/api/recipes',
+    variant: (variantId: string) => `/api/variants/${variantId}/recipe`,
+    option: (optionId: string) => `/api/options/${optionId}/recipe`,
+  },
+  stock: {
+    /** Mức tồn tối thiểu của nguyên liệu ở quán (Quản lý được gán quán / Chủ quán). */
+    min: (shopId: string, ingredientId: string) => `/api/shops/${shopId}/stock/${ingredientId}`,
+  },
   shifts: {
     /** Ca đang mở của quán (`null` nếu chưa mở). */
     current: (shopId: string) => `/api/shops/${shopId}/shift`,
