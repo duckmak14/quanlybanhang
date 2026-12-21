@@ -1,6 +1,6 @@
 # Plan: Giới hạn số lần đăng nhập sai
 
-Trạng thái: **chờ duyệt**. Nhánh `feat/login-limit` (tách từ `main` @ `4774a1c`).
+Trạng thái: **đã duyệt** (mặc định mục 4). Nhánh `feat/login-limit` (tách từ `main` @ `4774a1c`).
 Mức **Lớn**: đụng đăng nhập (CLAUDE.md mục 5). Là việc còn thiếu ở CLAUDE.md mục 7, **cần xong trước khi mở ra Internet**.
 
 ## 1. Hiện trạng
