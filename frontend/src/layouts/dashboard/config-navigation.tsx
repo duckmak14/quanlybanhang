@@ -13,6 +13,7 @@ const icon = (name: string) => <Iconify icon={name} width={24} />;
 export function useNavData() {
   const { user } = useAuthContext();
   const isOwner = user?.role === 'Owner';
+  const isManager = isOwner || user?.role === 'Manager';
 
   return useMemo(
     () => [
@@ -71,6 +72,32 @@ export function useNavData() {
           },
         ],
       },
+      {
+        // Nguyên liệu: mọi người xem; công thức, nhà cung cấp: Quản lý trở lên (quyền thật ở backend).
+        // Tồn kho, Phiếu kho thêm ở đây khi có màn (T4).
+        subheader: 'Kho',
+        items: [
+          {
+            title: 'Nguyên liệu',
+            path: paths.dashboard.inventory.ingredients,
+            icon: icon('solar:box-bold-duotone'),
+          },
+          ...(isManager
+            ? [
+                {
+                  title: 'Công thức',
+                  path: paths.dashboard.inventory.recipes,
+                  icon: icon('solar:notebook-bold-duotone'),
+                },
+                {
+                  title: 'Nhà cung cấp',
+                  path: paths.dashboard.inventory.suppliers,
+                  icon: icon('solar:delivery-bold-duotone'),
+                },
+              ]
+            : []),
+        ],
+      },
       // Chỉ Chủ quán quản lý tài khoản, quán, nhật ký (backend cũng chặn API).
       ...(isOwner
         ? [
@@ -97,6 +124,6 @@ export function useNavData() {
           ]
         : []),
     ],
-    [isOwner]
+    [isOwner, isManager]
   );
 }

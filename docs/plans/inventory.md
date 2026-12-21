@@ -147,3 +147,30 @@ T1 trước; xong thì T2 và T3 song song; cuối là T4. Chỉ T1 tạo migrat
   `create/updateSupplier`, `saveRecipe(target, id, lines)`, `setStockMin` — chưa có màn hình (T3).
 - Migration đã chạy trên `qlbh_test` (có dữ liệu Giai đoạn 2) và trên schema trống mới tạo (role `qlbh` không có
   CREATEDB nên thử bằng `search_path` sang schema riêng, chạy đủ 6 migration từ đầu, rồi xoá schema).
+
+## 11. Chi tiết T3 đã làm (frontend danh mục)
+- **Màn**: `/dashboard/inventory/{ingredients,recipes,suppliers}` (`sections/inventory/`), nhóm menu mới **"Kho"** đặt
+  giữa "Bán hàng" và "Quản lý". Nhân viên chỉ thấy Nguyên liệu; Công thức, Nhà cung cấp hiện cho Quản lý trở lên.
+  Chưa thêm mục Tồn kho / Phiếu kho (T4 thêm vào cùng nhóm, có comment chỗ chèn) — không để link chết.
+- **Quyền giao diện** (Q13 / Q14): nút Thêm / Sửa nguyên liệu, NCC, công thức chỉ Chủ quán; nút "Mức tồn tối thiểu" cho
+  Chủ quán + Quản lý (chọn quán trong danh sách quán được làm việc `me.shops`, nhớ quán cuối như các màn theo quán).
+  Quản lý / Nhân viên vẫn thấy dòng chữ "chỉ Chủ quán sửa".
+- **Mức tối thiểu**: API xem tồn (`GET /api/shops/{id}/stock`) thuộc T2 nên T3 **chưa đọc được mức hiện tại**: hộp thoại
+  chỉ đặt mức mới hoặc "Bỏ mức". T4 nên hiện mức hiện tại ở màn Tồn kho và có thể dùng lại `StockMinDialog`
+  (`sections/inventory/components.tsx`) kèm giá trị ban đầu.
+- **Nhập số lượng**: luôn số nguyên theo đơn vị gốc (g / ml / cái), dưới ô hiện "= 1,5 kg" khi ≥ 1.000; hiển thị tự đổi
+  kg / l từ 1.000 (`formatQuantity`, tối đa 3 chữ số thập phân, định dạng vi-VN). Hệ số đơn vị nhập cũng nhập theo đơn
+  vị gốc ("bao" = 25000 → "= 25 kg").
+- **Công thức**: tab Món (món → size) / Tuỳ chọn (nhóm → tuỳ chọn); lọc "Chỉ chưa có công thức", "Hiện đã ngừng bán",
+  tìm theo tên món / size (tìm tên món giữ mọi size). Cảnh báo đầu trang đếm size / tuỳ chọn **đang bán** chưa có công
+  thức. Chạm cả dòng để sửa (Chủ quán). Ô chọn nguyên liệu chỉ liệt kê nguyên liệu đang dùng và chưa có trong công
+  thức; dòng cũ trỏ nguyên liệu đã ngừng hiện "(ngừng dùng)" và chặn lưu tới khi bỏ dòng.
+- **Ngừng dùng** nguyên liệu / NCC: công tắc trong hộp thoại sửa; lỗi backend (còn trong công thức, đổi đơn vị gốc khi
+  đã có phiếu, trùng tên) hiện nguyên văn ở snackbar. Kiểm form phía trình duyệt khớp giới hạn backend (hệ số 2–10⁹,
+  ≤ 20 đơn vị, tên ≤ 30 ký tự, không trùng; công thức ≤ 50 dòng, lượng 1–10⁹, không lặp nguyên liệu).
+- **Máy tính bảng**: nút / ô chạm ≥ 44 px, dòng công thức cao ≥ 56 px, bảng không dùng `size="small"`; khổ điện thoại
+  hộp thoại công thức cho ô nguyên liệu xuống dòng riêng.
+- Đã chạy thử với backend thật (cửa hàng thử `t3kho6050`, 2 quán, Chủ quán / Quản lý / Nhân viên): tạo công thức, lưu
+  mức tối thiểu (Quản lý), ngừng dùng nguyên liệu còn trong công thức bị chặn và hiện lỗi, menu ẩn đúng theo vai trò.
+- Không sửa `types/api.ts`, `utils/axios.ts`, `api/tenant.ts` (đủ từ T1). Hàm thuần ở `sections/inventory/utils.ts`
+  có test `__tests__/utils.test.ts`.
