@@ -1,5 +1,5 @@
 //! Lỗi API → JSON `{ status, message }` (frontend đọc `message`; vài lỗi có thêm `code`).
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
@@ -15,6 +15,10 @@ pub enum AppError {
     MustChangePassword,
     /// Cửa hàng bị khoá / hết hạn: 403 với `code` để frontend báo và đăng xuất.
     TenantInactive,
+    /// Sai quá nhiều lần (đăng nhập / đổi mật khẩu): 429 + `Retry-After`, `code = too_many_attempts`.
+    TooManyAttempts {
+        retry_after_secs: u64,
+    },
     Internal(anyhow::Error),
 }
 
@@ -22,6 +26,10 @@ pub type AppResult<T> = Result<T, AppError>;
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        let retry_after = match &self {
+            AppError::TooManyAttempts { retry_after_secs } => Some(*retry_after_secs),
+            _ => None,
+        };
         let (status, message, code) = match self {
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m, None),
             AppError::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m, None),
@@ -42,6 +50,14 @@ impl IntoResponse for AppError {
                 "Cửa hàng đang bị tạm khoá hoặc đã hết hạn sử dụng. Liên hệ nhà cung cấp phần mềm.".to_owned(),
                 Some("tenant_inactive"),
             ),
+            AppError::TooManyAttempts { retry_after_secs } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                format!(
+                    "Bạn đã nhập sai quá nhiều lần. Thử lại sau {} phút.",
+                    crate::throttle::minutes(retry_after_secs)
+                ),
+                Some("too_many_attempts"),
+            ),
             AppError::Internal(error) => {
                 tracing::error!(error = ?error, "internal error");
                 (StatusCode::INTERNAL_SERVER_ERROR, "Lỗi hệ thống.".to_owned(), None)
@@ -51,7 +67,13 @@ impl IntoResponse for AppError {
         if let Some(code) = code {
             body["code"] = json!(code);
         }
-        (status, Json(body)).into_response()
+        let mut response = (status, Json(body)).into_response();
+        if let Some(secs) = retry_after {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(secs));
+        }
+        response
     }
 }
 

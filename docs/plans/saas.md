@@ -48,6 +48,12 @@ Nền tảng (bạn) ── SuperAdmin / nhân viên hỗ trợ
 - 1 VPS (2 vCPU / 2–4 GB RAM) chạy: backend Rust (phục vụ cả frontend tĩnh) + Postgres + reverse proxy (Caddy, tự cấp HTTPS
   cho wildcard subdomain). Ước tính đủ cho vài chục → vài trăm quán nhỏ; tăng tải thì tách Postgres ra máy riêng trước.
 - Sao lưu Postgres hằng ngày ra nơi khác (`pg_dump` / WAL), giữ ≥ 7 ngày.
+- **Sau reverse proxy** (Caddy / Nginx / Cloudflare): đặt `Security__TrustForwardedFor=true` cho app để giới hạn đăng
+  nhập sai đếm theo IP thật (lấy IP **cuối cùng** trong `X-Forwarded-For`; proxy phải ghi / nối header này). Không bật
+  khi app nhận kết nối thẳng từ Internet: client tự ghi được header. Mặc định `false`; `docker-compose.yml` không đặt.
+  Proxy nhiều tầng (vd Cloudflare → Caddy) thì IP cuối là của tầng ngoài: cần proxy trong ghi IP thật vào cuối header.
+- Bộ đếm đăng nhập sai nằm trong bộ nhớ của một tiến trình: chạy nhiều bản app sau load balancer thì chuyển sang bảng
+  Postgres trước (xem `docs/plans/login-limit.md`).
 
 ## Câu hỏi (trả lời "Duyệt, dùng mặc định" để lấy hết mặc định)
 1. **Nhân viên đăng nhập bằng gì?** Nhân viên quán thường không có / không muốn dùng email. — *Mặc định: **mã cửa hàng +

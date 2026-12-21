@@ -35,6 +35,13 @@ describe('Nhãn nhật ký', () => {
     );
   });
 
+  it('tạm chặn đăng nhập hiện phạm vi và IP', () => {
+    expect(auditActionLabel('login.throttled')).toBe('Tạm chặn đăng nhập (sai quá nhiều lần)');
+    expect(
+      summarizeAuditChanges('login.throttled', { scope: 'acct_ip', ip: '10.0.0.1' } as never)
+    ).toBe('tài khoản này từ một máy (IP 10.0.0.1)');
+  });
+
   it('giá trị dài bị cắt', () => {
     expect(formatAuditValue('x'.repeat(100), 10)).toBe(`${'x'.repeat(9)}…`);
   });

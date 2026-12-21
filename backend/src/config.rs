@@ -73,6 +73,8 @@ pub struct Config {
     pub platform_password: Option<String>,
     /// Thư mục frontend đã build tĩnh (`next build` → `out/`). `None`: chỉ phục vụ API.
     pub static_root: Option<PathBuf>,
+    /// `Security:TrustForwardedFor` (mặc định false): chỉ bật khi app nằm sau reverse proxy tự ghi `X-Forwarded-For`.
+    pub trust_forwarded_for: bool,
 }
 
 impl Config {
@@ -107,6 +109,9 @@ impl Config {
             platform_username: s.get("Platform:Username").filter(|v| !v.is_empty()),
             platform_password: s.get("Platform:Password").filter(|v| !v.is_empty()),
             static_root,
+            trust_forwarded_for: s
+                .get("Security:TrustForwardedFor")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true")),
         })
     }
 }

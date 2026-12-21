@@ -6,6 +6,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use qlbh_api::config::JwtConfig;
 use qlbh_api::routes::{self, App};
+use qlbh_api::throttle::Throttle;
 use qlbh_api::{auth, db, state::AppState};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -35,6 +36,8 @@ async fn setup() -> Option<Ctx> {
             issuer: "quanlybanhang".to_owned(),
             expiration_minutes: 30,
         })),
+        throttle: Arc::new(Throttle::default()),
+        trust_forwarded_for: false,
     };
     let app = routes::app(state, None);
 
@@ -2884,4 +2887,227 @@ async fn order_customer_note_is_editable() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+// ----------------------------------------------------------------------
+// Giới hạn đăng nhập / đổi mật khẩu sai (docs/plans/login-limit.md).
+// Router gọi trực tiếp không có `ConnectInfo`: test tự chèn extension để giả IP người gọi.
+
+async fn call_from(
+    ctx: &Ctx,
+    ip: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Value,
+) -> (StatusCode, axum::http::HeaderMap, Value) {
+    let mut req = Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header("content-type", "application/json");
+    if let Some(token) = token {
+        req = req.header("authorization", format!("Bearer {token}"));
+    }
+    let mut req = req.body(Body::from(body.to_string())).unwrap();
+    let addr: std::net::SocketAddr = format!("{ip}:40000").parse().unwrap();
+    req.extensions_mut().insert(axum::extract::ConnectInfo(addr));
+    let res = ctx.app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    (status, headers, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+async fn login_from(
+    ctx: &Ctx,
+    ip: &str,
+    code: &str,
+    username: &str,
+    password: &str,
+) -> (StatusCode, axum::http::HeaderMap, Value) {
+    call_from(
+        ctx,
+        ip,
+        "/api/auth/login",
+        None,
+        json!({ "tenantCode": code, "username": username, "password": password }),
+    )
+    .await
+}
+
+fn assert_throttled(status: StatusCode, headers: &axum::http::HeaderMap, body: &Value) {
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["code"], "too_many_attempts");
+    assert_eq!(body["message"], "Bạn đã nhập sai quá nhiều lần. Thử lại sau 15 phút.");
+    let retry: u64 = headers["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!((1..=900).contains(&retry), "Retry-After = {retry}");
+}
+
+#[tokio::test]
+async fn login_throttle_per_account_and_ip() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let (_, staff_temp) = create_staff(&ctx, &t.owner_token, "nv-throttle", vec![]).await;
+    let ip_a = "10.1.0.1";
+
+    // 5 lần sai từ máy A → lần 6, kể cả đúng mật khẩu, bị chặn.
+    for _ in 0..5 {
+        let (status, _, _) = login_from(&ctx, ip_a, &t.code, "chu", "sai-mat-khau-1").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let (status, headers, body) = login_from(&ctx, ip_a, &t.code, "chu", "chu-pass-123").await;
+    assert_throttled(status, &headers, &body);
+
+    // Tài khoản khác cùng máy, và cùng tài khoản từ máy khác vẫn đăng nhập được.
+    let (status, _, body) = login_from(&ctx, ip_a, &t.code, "nv-throttle", &staff_temp).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, body) = login_from(&ctx, "10.1.0.2", &t.code, "chu", "chu-pass-123").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Tên đăng nhập không tồn tại bị chặn y như tài khoản thật.
+    for _ in 0..5 {
+        let (status, _, body) = login_from(&ctx, ip_a, &t.code, "khong-co-ai", "sai-mat-khau-1").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["message"], "Mã cửa hàng, tên đăng nhập hoặc mật khẩu không đúng.");
+    }
+    let (status, headers, body) = login_from(&ctx, ip_a, &t.code, "khong-co-ai", "sai-mat-khau-1").await;
+    assert_throttled(status, &headers, &body);
+
+    // Nhật ký cửa hàng: một dòng `login.throttled` mỗi lần bắt đầu chặn, không chứa mật khẩu.
+    let mut tx = db::tenant_tx(&ctx.pool, t.id).await.unwrap();
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT actor_label, changes::text FROM audit_log WHERE action = 'login.throttled' ORDER BY id")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].0, "chu");
+    assert_eq!(rows[1].0, "khong-co-ai");
+    for (_, changes) in &rows {
+        let changes: Value = serde_json::from_str(changes).unwrap();
+        assert_eq!(changes, json!({ "scope": "acct_ip", "ip": ip_a }));
+    }
+}
+
+#[tokio::test]
+async fn login_success_clears_counter_and_ip_limit() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let ip = "10.2.0.1";
+
+    // Đúng mật khẩu xoá bộ đếm `acct-ip`: 4 sai + 1 đúng + 4 sai vẫn chưa bị chặn.
+    for round in 0..2 {
+        for _ in 0..4 {
+            let (status, _, _) = login_from(&ctx, ip, &t.code, "chu", "sai-mat-khau-1").await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "vòng {round}");
+        }
+        let (status, _, body) = login_from(&ctx, ip, &t.code, "chu", "chu-pass-123").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    // Một máy dò nhiều tài khoản / mã cửa hàng không tồn tại: tổng 30 lần sai → máy đó bị chặn.
+    let ip_b = "10.2.0.2";
+    for i in 0..30 {
+        let (status, _, _) = login_from(&ctx, ip_b, &format!("khong-co-{i}"), "chu", "sai-mat-khau-1").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "lần {i}");
+    }
+    let (status, headers, body) = login_from(&ctx, ip_b, &t.code, "chu", "chu-pass-123").await;
+    assert_throttled(status, &headers, &body);
+    // Máy khác không ảnh hưởng.
+    let (status, _, body) = login_from(&ctx, "10.2.0.3", &t.code, "chu", "chu-pass-123").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn platform_login_and_change_password_throttle() {
+    let Some(ctx) = setup().await else { return };
+    let username = format!("root-{}", short());
+    let hash = bcrypt::hash("platform-pass-1", 4).unwrap();
+    sqlx::query("INSERT INTO platform_users (id, username, display_name, password_hash) VALUES ($1, $2, 'Test', $3)")
+        .bind(Uuid::new_v4())
+        .bind(&username)
+        .bind(hash)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+    let ip = "10.3.0.1";
+    let platform_login = |ip: &'static str, password: &'static str| {
+        let username = username.clone();
+        let ctx = &ctx;
+        async move {
+            call_from(
+                ctx,
+                ip,
+                "/api/platform/auth/login",
+                None,
+                json!({ "username": username, "password": password }),
+            )
+            .await
+        }
+    };
+    for _ in 0..5 {
+        let (status, _, _) = platform_login(ip, "sai-mat-khau-1").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let (status, headers, body) = platform_login(ip, "platform-pass-1").await;
+    assert_throttled(status, &headers, &body);
+    let (status, _, body) = platform_login("10.3.0.2", "platform-pass-1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token = body["accessToken"].as_str().unwrap().to_owned();
+
+    // Nhật ký nền tảng (tenant_id NULL, đọc được khi chưa đặt tenant).
+    let changes: Vec<String> = sqlx::query_scalar(
+        "SELECT changes::text FROM audit_log WHERE action = 'platform.login_throttled' AND actor_label = $1",
+    )
+    .bind(&username)
+    .fetch_all(&ctx.pool)
+    .await
+    .unwrap();
+    assert_eq!(changes.len(), 1);
+    assert!(!changes[0].contains("platform-pass") && !changes[0].contains("sai-mat-khau"));
+
+    // Đổi mật khẩu nền tảng: 5 lần sai mật khẩu hiện tại → 429.
+    for _ in 0..5 {
+        let (status, _, _) = call_from(
+            &ctx,
+            ip,
+            "/api/platform/me/password",
+            Some(&token),
+            json!({ "currentPassword": "sai-mat-khau-1", "newPassword": "platform-pass-2" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, headers, body) = call_from(
+        &ctx,
+        ip,
+        "/api/platform/me/password",
+        Some(&token),
+        json!({ "currentPassword": "platform-pass-1", "newPassword": "platform-pass-2" }),
+    )
+    .await;
+    assert_throttled(status, &headers, &body);
+
+    // Đổi mật khẩu cửa hàng: tương tự.
+    let t = new_tenant(&ctx).await;
+    for _ in 0..5 {
+        let (status, _, _) = call_from(
+            &ctx,
+            ip,
+            "/api/me/password",
+            Some(&t.owner_token),
+            json!({ "currentPassword": "sai-mat-khau-1", "newPassword": "chu-pass-456" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, headers, body) = call_from(
+        &ctx,
+        ip,
+        "/api/me/password",
+        Some(&t.owner_token),
+        json!({ "currentPassword": "chu-pass-123", "newPassword": "chu-pass-456" }),
+    )
+    .await;
+    assert_throttled(status, &headers, &body);
 }

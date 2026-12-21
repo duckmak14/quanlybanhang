@@ -4,6 +4,14 @@
 
 export type Page<T> = { items: T[]; total: number };
 
+/**
+ * `code` trong JSON lỗi của backend (`{ status, message, code? }`); giao diện luôn hiện `message`.
+ * `too_many_attempts`: sai mật khẩu quá nhiều lần (HTTP 429, header `Retry-After` tính bằng giây).
+ */
+export type ApiErrorCode = 'must_change_password' | 'tenant_inactive' | 'too_many_attempts';
+
+export type ApiError = { status: number; message: string; code?: ApiErrorCode };
+
 export type UserRole = 'Owner' | 'Manager' | 'Staff';
 
 export const ROLE_LABELS: Record<UserRole, string> = {
