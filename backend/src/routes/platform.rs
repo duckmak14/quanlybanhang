@@ -11,6 +11,7 @@ use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::routes::{shops, stations, users};
 use crate::state::AppState;
+use crate::throttle::{self, ClientIp, LoginKeys};
 use crate::validate::{self, bad};
 use axum::extract::{Path, State};
 use axum::Json;
@@ -18,6 +19,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use sqlx::{AssertSqlSafe, FromRow};
+use std::time::Instant;
 use uuid::Uuid;
 
 // ----------------------------------------------------------------------
@@ -70,9 +72,37 @@ fn platform_entry(actor_id: Option<Uuid>, username: &str, action: &'static str, 
     }
 }
 
-pub async fn login(State(state): State<AppState>, Json(body): Json<LoginRequest>) -> AppResult<Json<LoginResponse>> {
+/// Ghi lần sai vào bộ đếm; khoá nào vừa bắt đầu bị chặn thì ghi `platform.login_throttled` (không chứa mật khẩu).
+async fn record_failure(
+    state: &AppState,
+    tx: &mut sqlx::PgConnection,
+    actor_id: Option<Uuid>,
+    username: &str,
+    keys: &LoginKeys,
+    ip: &str,
+) -> AppResult<()> {
+    for scope in keys.fail(&state.throttle, Instant::now()) {
+        tracing::warn!(%ip, %username, scope, "đăng nhập nền tảng: bắt đầu chặn vì sai quá nhiều lần");
+        let mut entry = platform_entry(actor_id, username, "platform.login_throttled", None);
+        entry.changes = json!({ "scope": scope, "ip": ip });
+        audit::record(tx, &entry).await?;
+    }
+    Ok(())
+}
+
+pub async fn login(
+    ClientIp(ip): ClientIp,
+    State(state): State<AppState>,
+    Json(body): Json<LoginRequest>,
+) -> AppResult<Json<LoginResponse>> {
     let invalid = || AppError::Unauthorized("Tên đăng nhập hoặc mật khẩu không đúng.".to_owned());
     let username: String = body.username.trim().to_lowercase().chars().take(100).collect();
+    // Kiểm chặn trước khi tra DB / bcrypt; tên không tồn tại bị chặn y như có thật.
+    let keys = LoginKeys::new("platform:", &username, &ip);
+    if let Some(left) = state.throttle.blocked_for(&keys.all(), Instant::now()) {
+        tracing::warn!(%ip, %username, "đăng nhập nền tảng: đang bị chặn vì sai quá nhiều lần");
+        return Err(throttle::too_many(left));
+    }
     let mut tx = state.pool.begin().await?;
     let row: Option<LoginRow> = sqlx::query_as(
         "SELECT id, username, password_hash, disabled_at IS NOT NULL AS disabled FROM platform_users \
@@ -87,6 +117,7 @@ pub async fn login(State(state): State<AppState>, Json(body): Json<LoginRequest>
             &platform_entry(None, &username, "platform.login_failed", Some("unknown_user")),
         )
         .await?;
+        record_failure(&state, &mut tx, None, &username, &keys, &ip).await?;
         tx.commit().await?;
         return Err(invalid());
     };
@@ -98,9 +129,11 @@ pub async fn login(State(state): State<AppState>, Json(body): Json<LoginRequest>
             Some("wrong_password"),
         );
         audit::record(&mut tx, &entry).await?;
+        record_failure(&state, &mut tx, Some(row.id), &row.username, &keys, &ip).await?;
         tx.commit().await?;
         return Err(invalid());
     }
+    state.throttle.clear(&keys.acct_ip);
     if row.disabled {
         return Err(AppError::Unauthorized("Tài khoản đã bị khoá.".to_owned()));
     }
@@ -140,14 +173,23 @@ pub async fn change_password(
     State(state): State<AppState>,
     Json(body): Json<ChangePassword>,
 ) -> AppResult<Json<LoginResponse>> {
+    let key = format!("platform:chpw:{}", current.id);
+    if let Some(left) = state.throttle.blocked_for(&[&key], Instant::now()) {
+        tracing::warn!(user = %current.id, "đổi mật khẩu nền tảng: đang bị chặn vì sai mật khẩu hiện tại quá nhiều lần");
+        return Err(throttle::too_many(left));
+    }
     let mut tx = state.pool.begin().await?;
     let hash: String = sqlx::query_scalar("SELECT password_hash FROM platform_users WHERE id = $1")
         .bind(current.id)
         .fetch_one(&mut *tx)
         .await?;
     if !auth::verify_password(body.current_password.clone(), hash).await? {
+        if state.throttle.fail(&key, throttle::CHANGE_PASSWORD, Instant::now()) {
+            tracing::warn!(user = %current.id, "đổi mật khẩu nền tảng: bắt đầu chặn vì sai mật khẩu hiện tại quá nhiều lần");
+        }
         return Err(bad("Mật khẩu hiện tại không đúng."));
     }
+    state.throttle.clear(&key);
     validate::validate_new_password(&body.current_password, &body.new_password).map_err(bad)?;
     let hash = auth::hash_password(body.new_password).await?;
     sqlx::query(

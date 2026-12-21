@@ -56,5 +56,7 @@ Ngoài bảng chung, các việc sau luôn là mức **Lớn** (file plan trong 
 - "Chưa thử" lúc bàn giao luôn nêu: nhiều cửa hàng thật, máy in / máy tại quầy thật, tải thật.
 
 ## 7. Lưu ý đã biết
-- Chưa có giới hạn số lần đăng nhập sai (chỉ bcrypt làm chậm). Cần trước khi mở ra Internet.
+- Giới hạn đăng nhập / đổi mật khẩu sai (`src/throttle.rs`) đếm **trong bộ nhớ** một tiến trình: chạy nhiều bản app
+  thì phải chuyển sang Postgres. Sau reverse proxy phải bật `Security__TrustForwardedFor=true`, không thì mọi người
+  dùng chung IP của proxy (xem `docs/plans/saas.md` mục 5).
 - Chưa có dọn `audit_log` cũ.

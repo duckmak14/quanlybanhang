@@ -71,3 +71,29 @@ CAPTCHA, xác thực 2 lớp, thông báo email khi bị dò, bộ đếm dùng 
 ## 7. Thực hiện
 Một phiên phụ (worktree riêng, nhánh tách từ `feat/login-limit`), ước lượng nhỏ: ~1 file mới + sửa `auth.rs`,
 `platform.rs`, `main.rs`, `error.rs`, `config.rs`, `state`, test, 1–2 file frontend.
+
+## 8. Chi tiết đã làm (quyết định tự đưa ra khi code)
+- **Lấy IP** (`throttle::ClientIp`, extractor): `TrustForwardedFor` bật → IP cuối trong `X-Forwarded-For` (gộp mọi dòng
+  header, bỏ phần rỗng); không có header → `ConnectInfo`; không có cả hai → chuỗi `"unknown"`. Thực tế `main.rs` luôn có
+  `ConnectInfo`; `"unknown"` chỉ gặp ở test tích hợp gọi router trực tiếp. Test giả IP bằng cách chèn
+  `ConnectInfo(SocketAddr)` vào extension của request (`call_from` trong `tests/api.rs`), không đổi code app.
+- **Đầy 100.000 khoá**: dọn khoá hết hạn chỉ khi bảng đầy (không quét mỗi lần ghi để khỏi giữ khoá Mutex lâu); vẫn đầy
+  thì bỏ khoá sắp hết hạn sớm nhất (khoá đang bị chặn hết hạn muộn hơn nên thường được giữ).
+- **Đang bị chặn**: lần sai không đếm thêm, không kéo dài chặn. Hết chặn thì đếm lại từ 0.
+- **Lần sai thứ 5** vẫn trả 401; từ lần 6 trả 429 (đúng mục 2).
+- **Đúng mật khẩu** (kể cả tài khoản bị khoá / cửa hàng ngừng) xoá khoá `acct-ip`; khoá `ip`, `acct` để tự hết theo cửa
+  sổ. Đổi mật khẩu đúng mật khẩu cũ xoá khoá `chpw`.
+- **Khoá đếm**: `acct-ip:{mã cửa hàng}:{tên}:{ip}`, `ip:{ip}`, `acct:{mã cửa hàng}:{tên}`; nền tảng thêm tiền tố
+  `platform:`; đổi mật khẩu `chpw:{user_id}` / `platform:chpw:{user_id}`. Mã cửa hàng và tên đăng nhập đã trim +
+  chữ thường, cắt 100 ký tự.
+- **Nhật ký** `login.throttled` / `platform.login_throttled`: `changes = { scope: "acct_ip" | "ip" | "acct", ip }`,
+  một dòng cho mỗi khoá vừa bắt đầu chặn (một lần sai có thể bắt đầu chặn nhiều khoá → nhiều dòng). Khoá `ip` bắt đầu
+  chặn bởi lần sai ở cửa hàng X thì ghi vào X. Ghi IP để chủ quán biết nguồn dò.
+- **Đổi mật khẩu bị chặn** không ghi `audit_log` (plan chỉ yêu cầu cho đăng nhập), chỉ `tracing::warn`.
+- **Thông báo 429**: "Bạn đã nhập sai quá nhiều lần. Thử lại sau N phút." với N = số phút còn lại làm tròn lên (≥ 1);
+  header `Retry-After` là số giây làm tròn lên. Cùng thông báo cho đổi mật khẩu.
+- **Frontend**: form đăng nhập cửa hàng / nền tảng và form đổi mật khẩu đã hiện `message` của lỗi; interceptor axios
+  chỉ đăng xuất với 401 / `tenant_inactive` nên 429 không đẩy người dùng ra. Thêm kiểu `ApiErrorCode` / `ApiError` ở
+  `types/api.ts`, nhãn nhật ký cho `login.throttled` (hiện phạm vi + IP).
+- Tài liệu triển khai (`TrustForwardedFor`, bộ đếm một tiến trình) ghi ở `docs/plans/saas.md` mục 5 (repo chưa có
+  README triển khai riêng).

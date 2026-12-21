@@ -2,7 +2,8 @@
 use anyhow::Context;
 use axum::extract::Request;
 use axum::ServiceExt;
-use qlbh_api::{auth, config, db, routes, state};
+use qlbh_api::{auth, config, db, routes, state, throttle};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
@@ -37,7 +38,12 @@ async fn main() -> anyhow::Result<()> {
     let state = state::AppState {
         pool,
         jwt: Arc::new(auth::Jwt::new(&config.jwt)),
+        throttle: Arc::new(throttle::Throttle::default()),
+        trust_forwarded_for: config.trust_forwarded_for,
     };
+    if config.trust_forwarded_for {
+        tracing::info!("Security:TrustForwardedFor bật: lấy IP người gọi từ X-Forwarded-For");
+    }
 
     match &config.static_root {
         Some(root) => tracing::info!(root = %root.display(), "phục vụ frontend tĩnh"),
@@ -50,9 +56,12 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("Now listening on: http://{}", listener.local_addr()?);
 
     let app = routes::app(state, config.static_root.as_deref());
-    axum::serve(listener, ServiceExt::<Request>::into_make_service(app))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        ServiceExt::<Request>::into_make_service_with_connect_info::<SocketAddr>(app),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     Ok(())
 }
 

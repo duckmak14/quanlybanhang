@@ -7,4 +7,5 @@ pub mod error;
 pub mod pricing;
 pub mod routes;
 pub mod state;
+pub mod throttle;
 pub mod validate;

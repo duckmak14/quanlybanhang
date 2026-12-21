@@ -11,6 +11,7 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   'shop.update': 'Sửa quán',
   'auth.login': 'Đăng nhập',
   'auth.login_failed': 'Đăng nhập thất bại',
+  'login.throttled': 'Tạm chặn đăng nhập (sai quá nhiều lần)',
   'auth.change_password': 'Đổi mật khẩu',
   'tenant.create': 'Tạo cửa hàng',
   'tenant.update': 'Sửa cửa hàng',
@@ -57,6 +58,13 @@ const LOGIN_FAILED_REASONS: Record<string, string> = {
   wrong_password: 'sai mật khẩu',
   disabled: 'tài khoản bị khoá',
   tenant_inactive: 'cửa hàng tạm khoá / hết hạn',
+};
+
+/** Phạm vi bị chặn của `login.throttled` (xem backend `throttle.rs`), chặn 15 phút. */
+const THROTTLE_SCOPES: Record<string, string> = {
+  acct_ip: 'tài khoản này từ một máy',
+  ip: 'mọi đăng nhập từ một máy',
+  acct: 'tài khoản này từ mọi máy',
 };
 
 /** Tên trường trong `changes` (camelCase từ API) → tiếng Việt. */
@@ -116,6 +124,11 @@ export function summarizeAuditChanges(
   if (action === 'auth.login_failed') {
     const reason = String(changes.reason ?? '');
     return LOGIN_FAILED_REASONS[reason] ?? reason;
+  }
+  if (action === 'login.throttled') {
+    const scope = String(changes.scope ?? '');
+    const text = THROTTLE_SCOPES[scope] ?? scope;
+    return changes.ip ? `${text} (IP ${String(changes.ip)})` : text;
   }
   const keys = Object.keys(changes);
   if (!keys.length) return '';
