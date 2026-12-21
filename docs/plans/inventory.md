@@ -1,6 +1,6 @@
 # Plan: Giai đoạn 3a — Nguyên liệu + kho
 
-Trạng thái: **chờ duyệt**. Nhánh `feat/inventory` (tách từ `main` @ `4406fa1`). Thuộc lộ trình [`fnb.md`](fnb.md).
+Trạng thái: **đã duyệt** (mặc định Q27–Q30). Nhánh `feat/inventory` (tách từ `main` @ `4406fa1`). Thuộc lộ trình [`fnb.md`](fnb.md).
 Mức **Lớn**: migration mới, bảng tenant mới, móc vào thanh toán. Nguyên tắc chung: kho chỉ ghi thêm, không xoá
 chứng từ đã hoàn tất, số lượng nguyên theo đơn vị gốc, tiền nguyên (đồng), cho phép tồn âm kèm cảnh báo.
 
