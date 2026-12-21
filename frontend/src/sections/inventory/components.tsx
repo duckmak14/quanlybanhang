@@ -79,18 +79,28 @@ export function QuantityField({
 
 /**
  * Đặt / bỏ mức tồn tối thiểu của một nguyên liệu ở một quán (Quản lý ở quán được gán, Chủ quán mọi quán).
- * Chưa đọc được mức hiện tại (API xem tồn thuộc phần tồn kho), nên ô để trống: nhập mức mới hoặc bấm "Bỏ mức".
+ * Từ màn Nguyên liệu: chọn quán trong hộp thoại, chưa biết mức hiện tại (ô trống). Từ màn Tồn kho: `shop` cố định
+ * và `current` = mức đang có (điền sẵn); `onSaved` để tải lại tồn.
  */
 export function StockMinDialog({
   ingredient,
   onClose,
+  shop,
+  current,
+  onSaved,
 }: {
-  ingredient: Ingredient;
+  ingredient: Pick<Ingredient, 'id' | 'name' | 'baseUnit'>;
   onClose: () => void;
+  shop?: { id: string; name: string };
+  current?: number | null;
+  onSaved?: () => void;
 }) {
   const { enqueueSnackbar } = useSnackbar();
-  const { shops, shopId, select } = useSelectedShop();
-  const [value, setValue] = useState<number | null>(null);
+  const selected = useSelectedShop();
+  const shops = shop ? [shop] : selected.shops;
+  const shopId = shop ? shop.id : selected.shopId;
+  const { select } = selected;
+  const [value, setValue] = useState<number | null>(current ?? null);
   const [saving, setSaving] = useState(false);
   const shopName = shops.find((s) => s.id === shopId)?.name ?? '';
 
@@ -104,6 +114,7 @@ export function StockMinDialog({
           ? `Đã bỏ mức tối thiểu ${ingredient.name} ở ${shopName}.`
           : `Mức tối thiểu ${ingredient.name} ở ${shopName}: ${formatQuantity(minQuantity, ingredient.baseUnit)}.`
       );
+      onSaved?.();
       onClose();
     } catch (e) {
       enqueueSnackbar(errorMessage(e), { variant: 'error' });
@@ -124,6 +135,14 @@ export function StockMinDialog({
               Tồn dưới mức này sẽ tô đỏ ở màn Tồn kho. Mỗi quán một mức riêng
               {shops.length === 1 && ` (đang đặt cho ${shopName})`}.
             </Typography>
+            {current !== undefined && (
+              <Typography variant="body2">
+                Mức hiện tại:{' '}
+                <strong>
+                  {current === null ? 'chưa đặt' : formatQuantity(current, ingredient.baseUnit)}
+                </strong>
+              </Typography>
+            )}
             {shops.length > 1 && (
               <TextField
                 select
@@ -153,7 +172,11 @@ export function StockMinDialog({
         <Button color="inherit" variant="outlined" onClick={onClose}>
           Đóng
         </Button>
-        <Button color="error" disabled={!shopId || saving} onClick={() => save(null)}>
+        <Button
+          color="error"
+          disabled={!shopId || saving || current === null}
+          onClick={() => save(null)}
+        >
           Bỏ mức
         </Button>
         <Button

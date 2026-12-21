@@ -210,3 +210,48 @@ T1 trước; xong thì T2 và T3 song song; cuối là T4. Chỉ T1 tạo migrat
   mức tối thiểu (Quản lý), ngừng dùng nguyên liệu còn trong công thức bị chặn và hiện lỗi, menu ẩn đúng theo vai trò.
 - Không sửa `types/api.ts`, `utils/axios.ts`, `api/tenant.ts` (đủ từ T1). Hàm thuần ở `sections/inventory/utils.ts`
   có test `__tests__/utils.test.ts`.
+
+## 13. Chi tiết T4 đã làm (frontend tồn kho, phiếu kho)
+- **Màn**: `/dashboard/inventory/stock` (Tồn kho) và `/dashboard/inventory/stock-docs` (Phiếu kho), nhóm menu "Kho" theo
+  thứ tự Q25: Nguyên liệu · Công thức · Tồn kho · Phiếu kho · Nhà cung cấp. Tồn kho, Phiếu kho hiện cho mọi vai trò.
+  Không sửa backend, `types/api.ts`, `utils/axios.ts`, `api/tenant.ts` (đủ từ T2).
+- **Tồn kho**: chọn quán (`me.shops`, nhớ quán cuối), tìm, lọc "Chỉ dưới mức / âm", "Hiện nguyên liệu ngừng dùng"
+  (ngừng dùng mà còn tồn ≠ 0 vẫn hiện). Dòng dưới mức / âm tô đỏ, nhãn "Dưới mức" / "Âm", xếp lên đầu; cảnh báo đầu trang
+  đếm số dòng. Giá vốn hiện theo đơn vị dễ đọc từ `avgCostPerK`: g → đ/kg, ml → đ/l, cái → đ/cái (chia 1.000); giá
+  trị + tổng giá trị tồn chỉ Quản lý trở lên (Q14). Nút "Mức" (Quản lý+) mở `StockMinDialog` với quán cố định và mức
+  hiện tại điền sẵn (thêm prop `shop`, `current`, `onSaved`; màn Nguyên liệu dùng như cũ).
+- **Thẻ kho**: chạm dòng → hộp thoại (toàn màn ở khổ < md), phân trang 20/50/100/200, cột thời gian (múi giờ cửa
+  hàng), loại, chứng từ (link `?doc=<id>` tới phiếu; đơn: link sang màn Hoá đơn kèm mã), số lượng có dấu, tồn sau, giá
+  trị / giá trị tồn (Quản lý+), người ghi.
+- **Phiếu kho**: nút tạo theo quyền (Q13: Nhân viên chỉ Kiểm kho / Huỷ hao hụt), lọc chip loại + trạng thái, phân trang.
+  Phiếu chuyển hiện "Chuyển đi → X" / "Chuyển đến ← Y"; với quán nhận, cột giá trị đảo dấu (backend ghi theo quán gửi).
+  Mở `?doc=<id>` hiện phiếu đó (đọc `useSearchParams`, trang bọc `Suspense` cho bản xuất tĩnh); đóng thì bỏ `?doc`.
+- **Hộp thoại phiếu** (`stock-doc-dialog.tsx`): tạo / sửa nháp, xoá nháp (xác nhận), hoàn tất (lưu trước nếu có thay đổi
+  rồi xác nhận), huỷ phiếu đã hoàn tất (bắt buộc lý do ≤ 200 ký tự). Không đóng bằng chạm nền / Esc; nút Đóng hỏi khi
+  còn thay đổi chưa lưu. Quyền giao diện `docPermissions`: chỉ thao tác ở quán phiếu (quán nhận chỉ xem); nháp — người
+  tạo hoặc Quản lý; hoàn tất / huỷ — Quản lý trở lên.
+  - Nhập: NCC (không bắt buộc, chỉ NCC đang dùng), số / ngày hoá đơn NCC, dòng = nguyên liệu + đơn vị (gốc hoặc đơn vị
+    nhập) + số lượng + thành tiền; dưới ô hiện "= 1 kg" và "Đơn giá 150.000 đ/gói" (Q20), tổng tiền phiếu.
+  - Huỷ: lý do theo dòng (mặc định "Hỏng"), "Khác" bắt buộc ghi chú (ô đỏ + chặn lưu) (Q22).
+  - Kiểm: nhập số đếm theo đơn vị gốc, **không** hiện số máy trước khi hoàn tất (đếm mù); sau hoàn tất hiện đếm được,
+    số máy, chênh lệch có màu, giá trị (Q9).
+  - Chuyển: chọn quán nhận trong `me.shops` trừ quán gửi (Q29).
+  - Backend chỉ chụp tên + hệ số đơn vị (không lưu `unitId`): mở lại nháp thì tìm đơn vị theo tên + hệ số; không thấy
+    (đơn vị đã đổi ở màn Nguyên liệu) thì báo và bắt chọn lại đơn vị + số lượng.
+- **Hàm thuần** `sections/inventory/stock-utils.ts` (test `__tests__/stock-utils.test.ts`): định dạng tiền / giá vốn /
+  biến động, đọc tiền, lọc tồn, quyền giao diện, dòng nháp ↔ dòng phiếu, gửi đúng trường theo loại, kiểm form khớp giới
+  hạn backend (≤ 200 dòng, số lượng 1–10⁹, quy ra gốc ≤ 10¹², tiền ≤ 10¹², ghi chú dòng ≤ 200, ghi chú phiếu ≤ 500,
+  số hoá đơn ≤ 50), chênh lệch kiểm, đọc `?doc=`.
+- **Máy tính bảng**: nút `size="large"`, dòng bảng ≥ 52–56 px, chip lọc cao 40 px; khổ < md các ô của dòng phiếu xếp dọc
+  (chỉ đặt `flex` từ md, tránh `flex-basis` thành chiều cao khi xếp dọc).
+- **Chưa làm được do API** (để giai đoạn sau, không sửa backend):
+  1. Quản lý chỉ chọn được quán nhận trong quán **được gán** (`me.shops`): chưa có API liệt kê mọi quán (id + tên) cho
+     người không phải Chủ quán, dù backend cho chuyển tới quán bất kỳ của cửa hàng.
+  2. Link mã đơn trong thẻ kho chỉ mở màn Hoá đơn (chưa có màn / API mở thẳng một đơn theo id ngoài khoảng ngày).
+- **Đã chạy thử với backend thật** (cửa hàng `t4kho7402`, 2 quán, Chủ quán / Quản lý / Nhân viên): nhập kho 2 gói cà phê
+  (1 kg, 300.000 đ) + 1 l sữa (50.000 đ) → công thức size M 20 g + 30 ml → bán 1 đơn mang đi và thanh toán ở màn Bán hàng
+  → tồn 980 g / 970 ml, thẻ kho có dòng "Bán" (−20 g, −6.000 đ) → huỷ hoá đơn → tồn về 1 kg / 1 l, giá trị 350.000 đ →
+  đặt mức tối thiểu 1 l, tô đỏ đúng → kiểm kho đếm 950 g: số máy 1 kg, chênh −50 g, −15.000 đ → huỷ phiếu kiểm (lý do)
+  → chuyển 380 ml sữa sang Quán Hai: Quán Hai thấy phiếu "Chuyển đến", tồn 380 ml, 19.000 đ; Quán Một còn 620 ml.
+  Nhân viên: chỉ nút Kiểm / Huỷ, không cột giá trị, tạo nháp huỷ "Khác" bị chặn tới khi có ghi chú, không có nút Hoàn tất.
+  Khổ 1280 và 390 px.

@@ -73,8 +73,8 @@ export function useNavData() {
         ],
       },
       {
-        // Nguyên liệu: mọi người xem; công thức, nhà cung cấp: Quản lý trở lên (quyền thật ở backend).
-        // Tồn kho, Phiếu kho thêm ở đây khi có màn (T4).
+        // Nguyên liệu, Tồn kho, Phiếu kho: mọi người (Nhân viên xem tồn, tạo nháp kiểm / huỷ);
+        // công thức, nhà cung cấp: Quản lý trở lên (quyền thật ở backend).
         subheader: 'Kho',
         items: [
           {
@@ -89,6 +89,20 @@ export function useNavData() {
                   path: paths.dashboard.inventory.recipes,
                   icon: icon('solar:notebook-bold-duotone'),
                 },
+              ]
+            : []),
+          {
+            title: 'Tồn kho',
+            path: paths.dashboard.inventory.stock,
+            icon: icon('solar:box-minimalistic-bold-duotone'),
+          },
+          {
+            title: 'Phiếu kho',
+            path: paths.dashboard.inventory.stockDocs,
+            icon: icon('solar:clipboard-list-bold-duotone'),
+          },
+          ...(isManager
+            ? [
                 {
                   title: 'Nhà cung cấp',
                   path: paths.dashboard.inventory.suppliers,
