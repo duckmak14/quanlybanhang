@@ -328,9 +328,175 @@ pub fn normalize_note(value: Option<&str>) -> Result<Option<String>, &'static st
         .transpose()
 }
 
+// ----------------------------------------------------------------------
+// Nhân sự (docs/plans/hr.md).
+
+/// Giờ địa phương `HH:MM` (00:00–23:59) → số phút từ 0 giờ.
+pub fn parse_hhmm(value: &str) -> Result<u16, &'static str> {
+    const MSG: &str = "Giờ phải có dạng HH:MM (00:00–23:59).";
+    let (h, m) = value.trim().split_once(':').ok_or(MSG)?;
+    let two_digits = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit());
+    if !two_digits(h) || !two_digits(m) {
+        return Err(MSG);
+    }
+    let (h, m): (u16, u16) = (h.parse().map_err(|_| MSG)?, m.parse().map_err(|_| MSG)?);
+    if h > 23 || m > 59 {
+        return Err(MSG);
+    }
+    Ok(h * 60 + m)
+}
+
+/// Số phút từ 0 giờ → `HH:MM`.
+pub fn format_hhmm(minutes: u16) -> String {
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+/// Độ dài ca (phút) từ giờ bắt đầu / kết thúc địa phương; kết thúc ≤ bắt đầu = qua nửa đêm (Q5). Bằng nhau → lỗi.
+pub fn shift_minutes(start: u16, end: u16) -> Result<u16, &'static str> {
+    match (end + 1440 - start) % 1440 {
+        0 => Err("Giờ kết thúc phải khác giờ bắt đầu."),
+        n => Ok(n),
+    }
+}
+
+/// Nghỉ giữa ca 0–240 phút và ngắn hơn ca.
+pub fn check_break_minutes(break_minutes: i64, shift_minutes: u16) -> Result<i16, &'static str> {
+    if !(0..=240).contains(&break_minutes) {
+        return Err("Nghỉ giữa ca từ 0 đến 240 phút.");
+    }
+    if break_minutes >= i64::from(shift_minutes) {
+        return Err("Nghỉ giữa ca phải ngắn hơn ca.");
+    }
+    Ok(break_minutes as i16)
+}
+
+pub fn normalize_shift_name(value: &str) -> Result<String, &'static str> {
+    normalize_text(value, 50, "Tên ca không được để trống.", "Tên ca tối đa 50 ký tự.")
+}
+
+/// Ngày `YYYY-MM-DD`.
+pub fn parse_date(value: &str) -> Result<chrono::NaiveDate, &'static str> {
+    chrono::NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").map_err(|_| "Ngày phải có dạng YYYY-MM-DD.")
+}
+
+/// IP công cộng của quán (Q8, Q32): tối đa 5, IPv4 / IPv6, bỏ trùng; lưu dạng chuẩn.
+pub fn normalize_allowed_ips(values: &[String]) -> Result<Vec<String>, &'static str> {
+    let mut out: Vec<String> = Vec::new();
+    for value in values {
+        let ip: std::net::IpAddr = value.trim().parse().map_err(|_| "IP không hợp lệ.")?;
+        let ip = ip.to_string();
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    if out.len() > 5 {
+        return Err("Mỗi quán tối đa 5 IP.");
+    }
+    Ok(out)
+}
+
+/// Du di muộn / sớm: 0–60 phút.
+pub fn check_late_grace(minutes: i16) -> Result<i16, &'static str> {
+    if (0..=60).contains(&minutes) {
+        Ok(minutes)
+    } else {
+        Err("Du di từ 0 đến 60 phút.")
+    }
+}
+
+/// Chấm vào sớm tối đa: 0–240 phút.
+pub fn check_early_checkin(minutes: i16) -> Result<i16, &'static str> {
+    if (0..=240).contains(&minutes) {
+        Ok(minutes)
+    } else {
+        Err("Chấm vào sớm tối đa từ 0 đến 240 phút.")
+    }
+}
+
+/// Số ngày phép: bội của 0,5, từ 0 đến `max`.
+pub fn check_leave_days(days: f64, max: f64) -> Result<f64, &'static str> {
+    if days.is_finite() && (0.0..=max).contains(&days) && (days * 2.0).fract() == 0.0 {
+        Ok(days)
+    } else if max <= 60.0 {
+        Err("Phép năm mặc định từ 0 đến 60 ngày, bước 0,5.")
+    } else {
+        Err("Số ngày phép từ 0 đến 366, bước 0,5.")
+    }
+}
+
+/// Giới tính trong hồ sơ: `male`, `female`, `other`.
+pub fn normalize_gender(value: &str) -> Result<String, &'static str> {
+    match value {
+        "male" | "female" | "other" => Ok(value.to_owned()),
+        _ => Err("Giới tính chỉ gồm male, female hoặc other."),
+    }
+}
+
+/// CMND 9 số hoặc CCCD 12 số (bỏ khoảng trắng).
+pub fn normalize_id_number(value: &str) -> Result<String, &'static str> {
+    let value: String = value.chars().filter(|c| !c.is_whitespace()).collect();
+    if matches!(value.len(), 9 | 12) && value.bytes().all(|b| b.is_ascii_digit()) {
+        Ok(value)
+    } else {
+        Err("Số CCCD gồm 12 chữ số (CMND cũ: 9 chữ số).")
+    }
+}
+
+pub fn normalize_job_title(value: &str) -> Result<String, &'static str> {
+    normalize_text(
+        value,
+        100,
+        "Chức danh không được để trống.",
+        "Chức danh tối đa 100 ký tự.",
+    )
+}
+
+pub fn normalize_person_name(value: &str) -> Result<String, &'static str> {
+    normalize_text(value, 100, "Tên không được để trống.", "Tên tối đa 100 ký tự.")
+}
+
+pub fn normalize_profile_note(value: &str) -> Result<String, &'static str> {
+    normalize_text(value, 500, "Ghi chú không được để trống.", "Ghi chú tối đa 500 ký tự.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hr_inputs() {
+        assert_eq!(parse_hhmm("07:30"), Ok(450));
+        assert_eq!(parse_hhmm("23:59"), Ok(1439));
+        for bad in ["7:30", "24:00", "12:60", "", "ab:cd", "12:3"] {
+            assert!(parse_hhmm(bad).is_err(), "{bad}");
+        }
+        assert_eq!(format_hhmm(450), "07:30");
+        assert_eq!(shift_minutes(420, 900), Ok(480));
+        // Qua nửa đêm: 22:00 → 06:00.
+        assert_eq!(shift_minutes(1320, 360), Ok(480));
+        assert!(shift_minutes(600, 600).is_err());
+        assert_eq!(check_break_minutes(30, 480), Ok(30));
+        assert!(check_break_minutes(480, 480).is_err());
+        assert!(check_break_minutes(-1, 480).is_err());
+        assert!(check_break_minutes(241, 600).is_err());
+        assert_eq!(
+            normalize_allowed_ips(&[" 1.2.3.4 ".to_owned(), "1.2.3.4".to_owned(), "2001:DB8::1".to_owned()]),
+            Ok(vec!["1.2.3.4".to_owned(), "2001:db8::1".to_owned()])
+        );
+        assert!(normalize_allowed_ips(&["1.2.3".to_owned()]).is_err());
+        let six: Vec<String> = (1..=6).map(|i| format!("10.0.0.{i}")).collect();
+        assert!(normalize_allowed_ips(&six).is_err());
+        assert_eq!(check_leave_days(12.5, 60.0), Ok(12.5));
+        assert!(check_leave_days(12.3, 60.0).is_err());
+        assert!(check_leave_days(61.0, 60.0).is_err());
+        assert!(check_leave_days(-0.5, 366.0).is_err());
+        assert!(check_leave_days(f64::NAN, 366.0).is_err());
+        assert_eq!(normalize_id_number("0012 3456 7890"), Ok("001234567890".to_owned()));
+        assert!(normalize_id_number("12345").is_err());
+        assert!(normalize_gender("nam").is_err());
+        assert!(parse_date("2026-02-30").is_err());
+        assert!(check_late_grace(61).is_err());
+        assert!(check_early_checkin(241).is_err());
+    }
 
     #[test]
     fn inventory_inputs() {

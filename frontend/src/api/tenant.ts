@@ -9,8 +9,10 @@ import type {
   Shop,
   Order,
   Tenant,
+  Gender,
   Recipes,
   Station,
+  Employee,
   BaseUnit,
   Supplier,
   StockMin,
@@ -20,16 +22,22 @@ import type {
   MenuItem,
   StockRow,
   StockDoc,
+  WorkShift,
   OrderType,
   UserAdmin,
   CashShift,
+  LeaveKind,
+  LeaveHalf,
   Ingredient,
   AuditEntry,
   ShopTables,
+  Attendance,
   OptionGroup,
   DiningTable,
   ServiceMode,
   WasteReason,
+  LeaveStatus,
+  MyTimesheet,
   RecipeTarget,
   DiscountKind,
   MenuCategory,
@@ -37,7 +45,14 @@ import type {
   ReceiptPrint,
   KitchenBoard,
   StockDocKind,
+  LeaveRequest,
+  MyAttendance,
+  ShiftTemplate,
   StockMovement,
+  ShopTimesheet,
+  EmployeeDetail,
+  LeaveAllowance,
+  CopyWeekResult,
   StockDocDetail,
   StockDocStatus,
   DeliveryChannel,
@@ -123,6 +138,8 @@ export type ShopInput = {
   bankAccountNo: string;
   bankAccountName: string;
   serviceMode: ServiceMode;
+  /** Thay cả danh sách (tối đa 5); `[]` xoá. */
+  allowedIps?: string[];
 };
 
 /** Trường thiếu / chuỗi rỗng không gửi lên. */
@@ -141,8 +158,15 @@ export async function updateShop(id: string, input: Partial<ShopInput>) {
 // ----------------------------------------------------------------------
 // Cài đặt cửa hàng, trạm (sửa: Chủ quán; trạm: mọi người xem).
 
-/** Đổi mốc đổi ngày làm việc; trả cửa hàng sau khi sửa. */
-export async function updateTenantSettings(input: { dayStartHour: number }) {
+export type TenantSettingsInput = {
+  dayStartHour: number;
+  lateGraceMinutes: number;
+  earlyCheckinMinutes: number;
+  defaultLeaveDays: number;
+};
+
+/** Đổi cài đặt cửa hàng (trường thiếu: giữ nguyên); trả cửa hàng sau khi sửa. */
+export async function updateTenantSettings(input: Partial<TenantSettingsInput>) {
   const res = await axios.patch<Tenant>(endpoints.tenant, input);
   return res.data;
 }
@@ -710,4 +734,277 @@ export async function completeStockDoc(id: string) {
 export async function cancelStockDoc(id: string, reason: string) {
   const res = await axios.post<StockDocDetail>(endpoints.stockDocs.cancel(id), { reason });
   return res.data;
+}
+
+// ----------------------------------------------------------------------
+// Nhân sự 4a: hồ sơ (server lọc trường nhạy cảm theo vai trò), phép năm, ca mẫu, lịch làm.
+
+/** Danh sách hồ sơ người dùng hiện tại được xem. */
+export function useEmployees() {
+  const { data, error, isLoading, mutate } = useSWR<Employee[]>(endpoints.employees.list, fetcher);
+  return { employees: data ?? [], error, isLoading, mutate };
+}
+
+export function useEmployee(userId: string | null) {
+  const { data, error, isLoading, mutate } = useSWR<EmployeeDetail>(
+    userId ? endpoints.employees.details(userId) : null,
+    fetcher
+  );
+  return { employee: data ?? null, error, isLoading, mutate };
+}
+
+/** Chủ quán sửa hồ sơ. Trường thiếu: giữ nguyên; chuỗi rỗng: xoá. Ngày `yyyy-mm-dd`. */
+export type EmployeeProfileInput = {
+  birthDate: string;
+  gender: Gender | '';
+  address: string;
+  hiredOn: string;
+  leftOn: string;
+  jobTitle: string;
+  idNumber: string;
+  bankBin: string;
+  bankAccountNo: string;
+  bankAccountName: string;
+  emergencyName: string;
+  emergencyPhone: string;
+  note: string;
+};
+
+export async function updateEmployee(userId: string, input: Partial<EmployeeProfileInput>) {
+  const res = await axios.patch<EmployeeDetail>(endpoints.employees.details(userId), input);
+  return res.data;
+}
+
+/** Tự sửa SĐT, địa chỉ, liên hệ khẩn cấp (mọi vai trò). Trường thiếu: giữ nguyên; chuỗi rỗng: xoá. */
+export type MyProfileInput = {
+  phone: string;
+  address: string;
+  emergencyName: string;
+  emergencyPhone: string;
+};
+
+export async function updateMyProfile(input: Partial<MyProfileInput>) {
+  const res = await axios.patch<EmployeeDetail>(endpoints.me.profile, input);
+  return res.data;
+}
+
+/** Chủ quán đặt phép năm riêng (bước 0,5); `null`: quay về phép mặc định của cửa hàng. */
+export async function setLeaveAllowance(userId: string, year: number, days: number | null) {
+  const res = await axios.put<LeaveAllowance>(endpoints.employees.leaveAllowance(userId, year), {
+    days,
+  });
+  return res.data;
+}
+
+/** Ca mẫu của quán (kể cả đã ngừng, xem `active`). */
+export function useShiftTemplates(shopId: string | null) {
+  const { data, error, isLoading, mutate } = useSWR<ShiftTemplate[]>(
+    shopId ? endpoints.shiftTemplates.list(shopId) : null,
+    fetcher
+  );
+  return { templates: data ?? [], error, isLoading, mutate };
+}
+
+export type ShiftTemplateInput = {
+  name: string;
+  /** `HH:MM`. */
+  startTime: string;
+  endTime: string;
+  breakMinutes: number;
+  sortOrder: number;
+  active: boolean;
+};
+
+export async function createShiftTemplate(
+  shopId: string,
+  input: Pick<ShiftTemplateInput, 'name' | 'startTime' | 'endTime'> & Partial<ShiftTemplateInput>
+) {
+  const res = await axios.post<ShiftTemplate>(endpoints.shiftTemplates.list(shopId), input);
+  return res.data;
+}
+
+/** Không đổi các ca đã xếp (ca chụp lại tên / giờ lúc xếp). */
+export async function updateShiftTemplate(id: string, input: Partial<ShiftTemplateInput>) {
+  const res = await axios.patch<ShiftTemplate>(endpoints.shiftTemplates.details(id), input);
+  return res.data;
+}
+
+/** Lịch làm của quán theo ngày bắt đầu ca `yyyy-mm-dd` trong `[from, to]` (tối đa 62 ngày). */
+export function useWorkShifts(shopId: string | null, range: { from: string; to: string } | null) {
+  const { data, error, isLoading, mutate } = useSWR<WorkShift[]>(
+    shopId && range ? withQuery(endpoints.workShifts.list(shopId), range) : null,
+    fetcher
+  );
+  return { shifts: data ?? [], error, isLoading, mutate };
+}
+
+/**
+ * Xếp ca: có `templateId` thì lấy giờ / nghỉ / tên của ca mẫu (trường gửi kèm ghi đè); không có thì cần
+ * `startTime`, `endTime`. Trùng giờ cùng người (kể cả quán khác) → 409; người không được gán quán → 400.
+ */
+export type CreateWorkShiftInput = {
+  userId: string;
+  workDate: string;
+  templateId?: string;
+  startTime?: string;
+  endTime?: string;
+  breakMinutes?: number;
+  name?: string;
+};
+
+export async function createWorkShift(shopId: string, input: CreateWorkShiftInput) {
+  const res = await axios.post<WorkShift>(endpoints.workShifts.list(shopId), input);
+  return res.data;
+}
+
+/** Trường thiếu: giữ nguyên; `name` rỗng: xoá. Ca đã có lượt chấm chỉ sửa được giờ (409). */
+export type UpdateWorkShiftInput = Partial<Omit<CreateWorkShiftInput, 'templateId'>>;
+
+export async function updateWorkShift(id: string, input: UpdateWorkShiftInput) {
+  const res = await axios.patch<WorkShift>(endpoints.workShifts.details(id), input);
+  return res.data;
+}
+
+/** Ca đã có lượt chấm công không xoá được (409). */
+export async function deleteWorkShift(id: string) {
+  await axios.delete(endpoints.workShifts.details(id));
+}
+
+/** Chép mọi ca của tuần (thứ Hai `fromWeek`) sang tuần đích (thứ Hai `toWeek`); ca không xếp được trả trong `skipped`. */
+export async function copyWorkWeek(shopId: string, fromWeek: string, toWeek: string) {
+  const res = await axios.post<CopyWeekResult>(endpoints.workShifts.copyWeek(shopId), {
+    fromWeek,
+    toWeek,
+  });
+  return res.data;
+}
+
+// Nhân sự 4a — T2: chấm công, quản lý công, đơn nghỉ, bảng công.
+
+/** Trạng thái chấm công của tôi: lượt đang mở, ca quanh hiện tại, giờ server. */
+export function useMyAttendance() {
+  const { data, error, isLoading, mutate } = useSWR<MyAttendance>(endpoints.attendance.me, fetcher);
+  return { attendance: data ?? null, error, isLoading, mutate };
+}
+
+/** Chấm vào ở quán: khớp ca gần nhất, không khớp → ngoài lịch. Đang có lượt mở → 409. */
+export async function checkIn(shopId: string) {
+  const res = await axios.post<Attendance>(endpoints.attendance.checkIn, { shopId });
+  return res.data;
+}
+
+/** Chấm ra lượt đang mở. Chưa vào / lượt quá 16 giờ → 409. */
+export async function checkOut() {
+  const res = await axios.post<Attendance>(endpoints.attendance.checkOut, {});
+  return res.data;
+}
+
+/** Lượt chấm của quán theo ngày công trong `[from, to]` (tối đa 62 ngày), kể cả đã huỷ. */
+export function useShopAttendances(
+  shopId: string | null,
+  range: { from: string; to: string; userId?: string } | null
+) {
+  const { data, error, isLoading, mutate } = useSWR<Attendance[]>(
+    shopId && range ? withQuery(endpoints.attendances.list(shopId), range) : null,
+    fetcher
+  );
+  return { attendances: data ?? [], error, isLoading, mutate };
+}
+
+/**
+ * Thêm tay một lượt (giờ ISO). Có `shiftId` thì gắn ca; không có là ngoài lịch, được duyệt luôn. `reason` bắt buộc.
+ * Quản lý không thêm cho chính mình (403).
+ */
+export type CreateAttendanceInput = {
+  userId: string;
+  shiftId?: string;
+  checkInAt: string;
+  checkOutAt?: string;
+  reason: string;
+};
+
+export async function createAttendance(shopId: string, input: CreateAttendanceInput) {
+  const res = await axios.post<Attendance>(endpoints.attendances.list(shopId), input);
+  return res.data;
+}
+
+/**
+ * Sửa giờ (ISO) / duyệt ngoài lịch (`approved`) / làm thêm đã duyệt (`overtimeMinutes`, lượt có ca). Trường thiếu:
+ * giữ nguyên; `reason` bắt buộc. Quản lý không sửa công của chính mình (403).
+ */
+export type UpdateAttendanceInput = {
+  checkInAt?: string;
+  checkOutAt?: string;
+  approved?: boolean;
+  overtimeMinutes?: number;
+  reason: string;
+};
+
+export async function updateAttendance(id: string, input: UpdateAttendanceInput) {
+  const res = await axios.patch<Attendance>(endpoints.attendances.details(id), input);
+  return res.data;
+}
+
+export async function voidAttendance(id: string, reason: string) {
+  const res = await axios.post<Attendance>(endpoints.attendances.void(id), { reason });
+  return res.data;
+}
+
+/** Đơn của tôi + đơn tôi duyệt được (`canDecide`), mới nhất trước. */
+export function useLeaveRequests(
+  filter: { status?: LeaveStatus; userId?: string; from?: string; to?: string } = {}
+) {
+  const { data, error, isLoading, mutate } = useSWR<LeaveRequest[]>(
+    withQuery(endpoints.leaveRequests.list, filter),
+    fetcher
+  );
+  return { leaveRequests: data ?? [], error, isLoading, mutate };
+}
+
+/**
+ * Tạo đơn: `endDate` mặc định = `startDate`; `half` chỉ khi một ngày; `userId` = người duyệt tạo hộ (được ngày đã
+ * qua). Trùng đơn chờ / đã duyệt → 409.
+ */
+export type CreateLeaveInput = {
+  userId?: string;
+  kind: LeaveKind;
+  startDate: string;
+  endDate?: string;
+  half?: LeaveHalf;
+  reason?: string;
+};
+
+export async function createLeaveRequest(input: CreateLeaveInput) {
+  const res = await axios.post<LeaveRequest>(endpoints.leaveRequests.list, input);
+  return res.data;
+}
+
+/** Duyệt / từ chối (ghi chú tuỳ chọn), rút (người nghỉ), huỷ đơn đã duyệt (bắt buộc `note`). */
+export async function decideLeaveRequest(
+  id: string,
+  action: 'approve' | 'reject' | 'withdraw' | 'cancel',
+  note?: string
+) {
+  const res = await axios.post<LeaveRequest>(endpoints.leaveRequests.action(id, action), {
+    note: note ?? null,
+  });
+  return res.data;
+}
+
+/** Bảng công tháng của quán (`month` = `yyyy-mm`), Quản lý quán / Chủ quán. */
+export function useShopTimesheet(shopId: string | null, month: string | null) {
+  const { data, error, isLoading, mutate } = useSWR<ShopTimesheet>(
+    shopId && month ? withQuery(endpoints.timesheets.shop(shopId), { month }) : null,
+    fetcher
+  );
+  return { timesheet: data ?? null, error, isLoading, mutate };
+}
+
+/** Bảng công tháng của tôi (mọi quán), kèm lượt chấm và ca vắng. */
+export function useMyTimesheet(month: string | null) {
+  const { data, error, isLoading, mutate } = useSWR<MyTimesheet>(
+    month ? withQuery(endpoints.timesheets.me, { month }) : null,
+    fetcher
+  );
+  return { timesheet: data ?? null, error, isLoading, mutate };
 }

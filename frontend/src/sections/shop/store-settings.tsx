@@ -34,6 +34,8 @@ import { useSnackbar } from 'src/components/snackbar';
 
 import type { Station } from 'src/types/api';
 
+import { formatDays, parseMinutes, parseLeaveDays } from '../hr/utils';
+
 // ----------------------------------------------------------------------
 // Cài đặt chung của cửa hàng (Chủ quán): mốc đổi ngày làm việc, trạm chế biến.
 
@@ -43,6 +45,7 @@ export function StoreSettings() {
   return (
     <Stack spacing={3}>
       <DayStartCard />
+      <HrSettingsCard />
       <StationsCard />
     </Stack>
   );
@@ -97,6 +100,105 @@ function DayStartCard() {
             ))}
           </TextField>
           <Button variant="contained" loading={saving} disabled={value === current} onClick={save}>
+            Lưu
+          </Button>
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Nhân sự (Q10, Q28): du di muộn / sớm, chấm vào sớm tối đa, phép năm mặc định. */
+function HrSettingsCard() {
+  const { user, refreshUser } = useAuthContext();
+  const { enqueueSnackbar } = useSnackbar();
+  const tenant = user?.tenant;
+  const initial = {
+    lateGraceMinutes: String(tenant?.lateGraceMinutes ?? 5),
+    earlyCheckinMinutes: String(tenant?.earlyCheckinMinutes ?? 60),
+    defaultLeaveDays: formatDays(tenant?.defaultLeaveDays ?? 12),
+  };
+  const [form, setForm] = useState<typeof initial | null>(null);
+  const [saving, setSaving] = useState(false);
+  const value = form ?? initial;
+
+  const grace = parseMinutes(value.lateGraceMinutes, 0, 60);
+  const early = parseMinutes(value.earlyCheckinMinutes, 0, 240);
+  const leave = parseLeaveDays(value.defaultLeaveDays, 60);
+  const valid = grace !== null && early !== null && leave !== null;
+  const dirty =
+    grace !== tenant?.lateGraceMinutes ||
+    early !== tenant?.earlyCheckinMinutes ||
+    leave !== tenant?.defaultLeaveDays;
+
+  const set = (key: keyof typeof initial) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setForm({ ...value, [key]: e.target.value });
+
+  const save = async () => {
+    if (!valid) return;
+    setSaving(true);
+    try {
+      await updateTenantSettings({
+        lateGraceMinutes: grace,
+        earlyCheckinMinutes: early,
+        defaultLeaveDays: leave,
+      });
+      await refreshUser();
+      setForm(null);
+      enqueueSnackbar('Đã lưu cài đặt nhân sự.');
+    } catch (e) {
+      enqueueSnackbar(errorMessage(e), { variant: 'error' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader title="Nhân sự" />
+      <CardContent>
+        <Typography variant="body2" sx={{ color: 'text.secondary', mb: 2 }}>
+          Muộn / về sớm trong khoảng du di thì không tính. Nhân viên chấm vào được sớm nhất trước
+          giờ ca theo số phút dưới đây. Phép năm mặc định áp cho người chưa có số riêng (sửa từng
+          người ở màn Nhân viên). IP của quán (đánh dấu chấm công &quot;ngoài quán&quot;): sửa ở
+          từng quán phía trên.
+        </Typography>
+        <Stack
+          direction={{ xs: 'column', sm: 'row' }}
+          spacing={2}
+          sx={{ alignItems: { sm: 'flex-start' } }}
+        >
+          <TextField
+            label="Du di muộn / sớm (phút)"
+            value={value.lateGraceMinutes}
+            onChange={set('lateGraceMinutes')}
+            error={grace === null}
+            helperText="0–60"
+            slotProps={{ htmlInput: { inputMode: 'numeric' } }}
+          />
+          <TextField
+            label="Chấm vào sớm tối đa (phút)"
+            value={value.earlyCheckinMinutes}
+            onChange={set('earlyCheckinMinutes')}
+            error={early === null}
+            helperText="0–240"
+            slotProps={{ htmlInput: { inputMode: 'numeric' } }}
+          />
+          <TextField
+            label="Phép năm mặc định (ngày)"
+            value={value.defaultLeaveDays}
+            onChange={set('defaultLeaveDays')}
+            error={leave === null}
+            helperText="0–60, bước 0,5"
+            slotProps={{ htmlInput: { inputMode: 'decimal' } }}
+          />
+          <Button
+            variant="contained"
+            loading={saving}
+            disabled={!valid || !dirty}
+            onClick={save}
+            sx={{ mt: { sm: 1 } }}
+          >
             Lưu
           </Button>
         </Stack>

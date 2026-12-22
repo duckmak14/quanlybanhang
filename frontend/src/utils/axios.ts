@@ -166,6 +166,28 @@ export const endpoints = {
     /** Danh sách ca (`?from=&to=`), Quản lý trở lên. */
     list: (shopId: string) => `/api/shops/${shopId}/shifts`,
   },
+  /** Hồ sơ nhân sự (server lọc trường nhạy cảm theo vai trò); phép năm (Chủ quán). */
+  employees: {
+    list: '/api/employees',
+    details: (userId: string) => `/api/employees/${userId}`,
+    leaveAllowance: (userId: string, year: number) =>
+      `/api/employees/${userId}/leave-allowance/${year}`,
+  },
+  me: {
+    /** Tự sửa SĐT, địa chỉ, liên hệ khẩn cấp. */
+    profile: '/api/me/profile',
+  },
+  shiftTemplates: {
+    list: (shopId: string) => `/api/shops/${shopId}/shift-templates`,
+    details: (id: string) => `/api/shift-templates/${id}`,
+  },
+  /** Lịch làm (khác `shifts` — ca thu ngân). */
+  workShifts: {
+    /** Lịch (`?from=&to=` ngày bắt đầu ca) / xếp ca. */
+    list: (shopId: string) => `/api/shops/${shopId}/work-shifts`,
+    details: (id: string) => `/api/work-shifts/${id}`,
+    copyWeek: (shopId: string) => `/api/shops/${shopId}/work-shifts/copy-week`,
+  },
   kitchen: {
     /** Món chờ + vừa xong của trạm ở quán. */
     board: (shopId: string, stationId: string) =>
@@ -184,5 +206,29 @@ export const endpoints = {
     tenantUsers: (id: string) => `/api/platform/tenants/${id}/users`,
     resetUserPassword: (tenantId: string, userId: string) =>
       `/api/platform/tenants/${tenantId}/users/${userId}/reset-password`,
+  },
+  /** Chấm công của tôi (giờ lấy từ server). */
+  attendance: {
+    me: '/api/attendance/me',
+    checkIn: '/api/attendance/check-in',
+    checkOut: '/api/attendance/check-out',
+  },
+  /** Quản lý công (Quản lý quán / Chủ quán). */
+  attendances: {
+    /** Lượt chấm của quán (`?from=&to=&userId=`) / thêm tay. */
+    list: (shopId: string) => `/api/shops/${shopId}/attendances`,
+    details: (id: string) => `/api/attendances/${id}`,
+    void: (id: string) => `/api/attendances/${id}/void`,
+  },
+  leaveRequests: {
+    /** Đơn của tôi + đơn tôi duyệt được (`?status=&userId=&from=&to=`) / tạo đơn. */
+    list: '/api/leave-requests',
+    action: (id: string, action: 'approve' | 'reject' | 'withdraw' | 'cancel') =>
+      `/api/leave-requests/${id}/${action}`,
+  },
+  timesheets: {
+    /** `?month=yyyy-mm`. */
+    shop: (shopId: string) => `/api/shops/${shopId}/timesheet`,
+    me: '/api/me/timesheet',
   },
 };

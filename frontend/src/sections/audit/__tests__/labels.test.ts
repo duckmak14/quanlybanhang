@@ -1,6 +1,11 @@
 import { it, expect, describe } from 'vitest';
 
-import { auditActionLabel, formatAuditValue, summarizeAuditChanges } from '../labels';
+import {
+  auditActionLabel,
+  formatAuditValue,
+  AUDIT_TARGET_TYPES,
+  summarizeAuditChanges,
+} from '../labels';
 
 describe('Nhãn nhật ký', () => {
   it('nhãn hành động, mã lạ giữ nguyên', () => {
@@ -40,6 +45,54 @@ describe('Nhãn nhật ký', () => {
     expect(
       summarizeAuditChanges('login.throttled', { scope: 'acct_ip', ip: '10.0.0.1' } as never)
     ).toBe('tài khoản này từ một máy (IP 10.0.0.1)');
+  });
+
+  it('nhân sự: nhãn hành động, trường; CCCD / STK chỉ ghi "đã đổi"', () => {
+    expect(auditActionLabel('employee.update')).toBe('Sửa hồ sơ nhân viên');
+    expect(auditActionLabel('leave_allowance.update')).toBe('Sửa phép năm');
+    expect(auditActionLabel('shift.create')).toBe('Xếp ca');
+    expect(auditActionLabel('shift.copy_week')).toBe('Chép lịch tuần');
+    expect(auditActionLabel('shift_template.update')).toBe('Sửa ca mẫu');
+    expect(
+      summarizeAuditChanges('employee.update', {
+        jobTitle: { from: null, to: 'Pha chế' },
+        idNumber: 'đã đổi',
+      } as never)
+    ).toBe('Chức danh: — → Pha chế; Số CCCD: đã đổi');
+    expect(
+      summarizeAuditChanges('leave_allowance.update', {
+        days: { from: 12, to: 14 },
+        custom: { from: false, to: true },
+      })
+    ).toBe('Số ngày: 12 → 14; Số riêng: false → true');
+    expect(
+      summarizeAuditChanges('shift.update', { startTime: { from: '07:00', to: '08:00' } })
+    ).toBe('Giờ vào: 07:00 → 08:00');
+  });
+
+  it('nhãn chấm công và đơn nghỉ (T4)', () => {
+    expect(auditActionLabel('attendance.create')).toBe('Thêm tay lượt chấm công');
+    expect(auditActionLabel('attendance.edit')).toBe('Sửa lượt chấm công');
+    expect(auditActionLabel('attendance.approve')).toBe('Duyệt lượt ngoài lịch');
+    expect(auditActionLabel('attendance.void')).toBe('Huỷ lượt chấm công');
+    expect(auditActionLabel('leave.approve')).toBe('Duyệt đơn nghỉ');
+    expect(auditActionLabel('leave.reject')).toBe('Từ chối đơn nghỉ');
+    expect(auditActionLabel('leave.cancel')).toBe('Huỷ đơn nghỉ đã duyệt');
+    expect(AUDIT_TARGET_TYPES.attendance).toBe('Lượt chấm công');
+    expect(AUDIT_TARGET_TYPES.leave_request).toBe('Đơn nghỉ');
+    expect(
+      summarizeAuditChanges('attendance.edit', {
+        overtimeMinutes: { from: 0, to: 30 },
+        workedMinutes: { from: 480, to: 510 },
+        reason: { to: 'ở lại dọn kho' },
+      })
+    ).toBe('Làm thêm (phút): 0 → 30; Công (phút): 480 → 510; Lý do: ở lại dọn kho');
+    expect(
+      summarizeAuditChanges('leave.cancel', {
+        status: { from: 'approved', to: 'cancelled' },
+        freedShifts: { to: 2 },
+      })
+    ).toBe('Trạng thái: approved → cancelled; Số ca trả lại: 2');
   });
 
   it('giá trị dài bị cắt', () => {

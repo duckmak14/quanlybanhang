@@ -1,7 +1,10 @@
+mod attendance;
 mod audit_log;
 mod auth;
+mod employees;
 mod ingredients;
 mod kitchen;
+mod leave;
 mod menu;
 mod orders;
 mod payments;
@@ -13,7 +16,9 @@ mod stock;
 mod stock_docs;
 mod tables;
 mod tenant;
+mod timesheets;
 mod users;
+mod work_shifts;
 
 use crate::error::AppError;
 use crate::state::AppState;
@@ -115,6 +120,45 @@ fn api() -> Router<AppState> {
         )
         .route("/stock-docs/{id}/complete", post(stock_docs::complete))
         .route("/stock-docs/{id}/cancel", post(stock_docs::cancel))
+        // Nhân sự: hồ sơ, phép năm, ca mẫu, lịch làm (docs/plans/hr.md).
+        .route("/employees", get(employees::list))
+        .route("/employees/{id}", get(employees::get_one).patch(employees::update))
+        .route(
+            "/employees/{id}/leave-allowance/{year}",
+            put(employees::put_leave_allowance),
+        )
+        .route("/me/profile", patch(employees::update_me))
+        .route(
+            "/shops/{id}/shift-templates",
+            get(work_shifts::list_templates).post(work_shifts::create_template),
+        )
+        .route("/shift-templates/{id}", patch(work_shifts::update_template))
+        .route(
+            "/shops/{id}/work-shifts",
+            get(work_shifts::list_shifts).post(work_shifts::create_shift),
+        )
+        .route("/shops/{id}/work-shifts/copy-week", post(work_shifts::copy_week))
+        .route(
+            "/work-shifts/{id}",
+            patch(work_shifts::update_shift).delete(work_shifts::delete_shift),
+        )
+        // Nhân sự: chấm công, quản lý công, đơn nghỉ, bảng công (T2).
+        .route("/attendance/me", get(attendance::me))
+        .route("/attendance/check-in", post(attendance::check_in))
+        .route("/attendance/check-out", post(attendance::check_out))
+        .route(
+            "/shops/{id}/attendances",
+            get(attendance::list).post(attendance::create),
+        )
+        .route("/attendances/{id}", patch(attendance::update))
+        .route("/attendances/{id}/void", post(attendance::void))
+        .route("/leave-requests", get(leave::list).post(leave::create))
+        .route("/leave-requests/{id}/approve", post(leave::approve))
+        .route("/leave-requests/{id}/reject", post(leave::reject))
+        .route("/leave-requests/{id}/withdraw", post(leave::withdraw))
+        .route("/leave-requests/{id}/cancel", post(leave::cancel))
+        .route("/shops/{id}/timesheet", get(timesheets::shop))
+        .route("/me/timesheet", get(timesheets::me))
         .route("/audit-log", get(audit_log::list))
         // Nền tảng.
         .route("/platform/auth/login", post(platform::login))

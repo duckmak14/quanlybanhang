@@ -37,6 +37,14 @@ export const paths = {
       stock: `${ROOTS.DASHBOARD}/inventory/stock`,
       stockDocs: `${ROOTS.DASHBOARD}/inventory/stock-docs`,
     },
+    // Nhân sự (Giai đoạn 4a)
+    hr: {
+      employees: `${ROOTS.DASHBOARD}/hr/employees`,
+      schedule: `${ROOTS.DASHBOARD}/hr/schedule`,
+      attendance: `${ROOTS.DASHBOARD}/hr/attendance`,
+      leave: `${ROOTS.DASHBOARD}/hr/leave`,
+      timesheet: `${ROOTS.DASHBOARD}/hr/timesheet`,
+    },
   },
   // Trang quản trị nền tảng
   platform: {

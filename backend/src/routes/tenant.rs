@@ -10,11 +10,18 @@ use axum::extract::State;
 use axum::Json;
 use serde::Deserialize;
 
+/// Trường thiếu: giữ nguyên.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantSettingsInput {
     /// Mốc đổi ngày làm việc (giờ địa phương, 0–12).
     day_start_hour: Option<i16>,
+    /// Du di muộn / về sớm (0–60 phút).
+    late_grace_minutes: Option<i16>,
+    /// Chấm vào sớm tối đa (0–240 phút).
+    early_checkin_minutes: Option<i16>,
+    /// Phép năm mặc định (0–60 ngày, bước 0,5).
+    default_leave_days: Option<f64>,
 }
 
 pub async fn update_settings(
@@ -28,14 +35,38 @@ pub async fn update_settings(
         .map(validate::check_day_start_hour)
         .transpose()
         .map_err(bad)?;
+    let late_grace = body
+        .late_grace_minutes
+        .map(validate::check_late_grace)
+        .transpose()
+        .map_err(bad)?;
+    let early_checkin = body
+        .early_checkin_minutes
+        .map(validate::check_early_checkin)
+        .transpose()
+        .map_err(bad)?;
+    let leave_days = body
+        .default_leave_days
+        .map(|d| validate::check_leave_days(d, 60.0))
+        .transpose()
+        .map_err(bad)?;
 
     let mut tx = db::tenant_tx(&state.pool, current.tenant_id).await?;
     let before = fetch_tenant(&mut tx, current.tenant_id).await?;
-    sqlx::query("UPDATE tenants SET day_start_hour = COALESCE($2, day_start_hour), updated_at = now() WHERE id = $1")
-        .bind(current.tenant_id)
-        .bind(day_start_hour)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE tenants SET day_start_hour = COALESCE($2, day_start_hour), \
+           late_grace_minutes = COALESCE($3, late_grace_minutes), \
+           early_checkin_minutes = COALESCE($4, early_checkin_minutes), \
+           default_leave_days = COALESCE($5::float8::numeric, default_leave_days), updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(current.tenant_id)
+    .bind(day_start_hour)
+    .bind(late_grace)
+    .bind(early_checkin)
+    .bind(leave_days)
+    .execute(&mut *tx)
+    .await?;
     let tenant = fetch_tenant(&mut tx, current.tenant_id).await?;
     let entry = Entry::user(&current, "tenant.update_settings", "tenant", tenant.id, &tenant.code).changes(
         audit::diff(Some(&audit::json_of(&before)), Some(&audit::json_of(&tenant)), &[]),

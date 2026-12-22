@@ -4352,3 +4352,1540 @@ async fn stock_docs_are_isolated() {
     // A vẫn đủ.
     assert_eq!(qty_value(&ctx, &a, &a_shop, &a_milk).await, (100, 1000));
 }
+
+// ----------------------------------------------------------------------
+// Nhân sự 4a, T1 (docs/plans/hr.md): hồ sơ, phép năm, cài đặt, ca mẫu, lịch làm.
+
+async fn me_id(ctx: &Ctx, token: &str) -> String {
+    let (status, body) = call(&ctx.app, Method::GET, "/api/auth/me", Some(token), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["id"].as_str().unwrap().to_owned()
+}
+
+/// Lượt chấm công ghi thẳng (API chấm công là việc T2) để thử luật "ca đã có lượt chấm".
+async fn seed_attendance(ctx: &Ctx, t: &Tenant, shift_id: &str) -> Uuid {
+    let mut tx = db::tenant_tx(&ctx.pool, t.id).await.unwrap();
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO attendances (id, tenant_id, shop_id, user_id, shift_id, check_in_at, created_by) \
+         SELECT $1, tenant_id, shop_id, user_id, id, starts_at, user_id FROM shifts WHERE id = $2",
+    )
+    .bind(id)
+    .bind(Uuid::parse_str(shift_id).unwrap())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    id
+}
+
+async fn new_work_shift(ctx: &Ctx, token: &str, shop: &str, body: Value) -> (StatusCode, Value) {
+    call(
+        &ctx.app,
+        Method::POST,
+        &format!("/api/shops/{shop}/work-shifts"),
+        Some(token),
+        Some(body),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn hr_tables_are_isolated() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let b = new_tenant(&ctx).await;
+    let a_shop = first_shop(&ctx, &a).await;
+    let b_shop = first_shop(&ctx, &b).await;
+    let a_staff_token = user_token(&ctx, &a, "nv-a", "Staff", vec![&a_shop]).await;
+    let a_staff = me_id(&ctx, &a_staff_token).await;
+    let b_staff_token = user_token(&ctx, &b, "nv-b", "Staff", vec![&b_shop]).await;
+    let b_staff = me_id(&ctx, &b_staff_token).await;
+
+    // A có đủ dữ liệu ở cả 6 bảng mới.
+    let (status, _) = owner_call(
+        &ctx,
+        &a,
+        Method::PATCH,
+        &format!("/api/employees/{a_staff}"),
+        Some(json!({ "idNumber": "001234567890", "jobTitle": "Pha chế" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = owner_call(
+        &ctx,
+        &a,
+        Method::PUT,
+        &format!("/api/employees/{a_staff}/leave-allowance/2027"),
+        Some(json!({ "days": 14 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, a_tpl) = owner_call(
+        &ctx,
+        &a,
+        Method::POST,
+        &format!("/api/shops/{a_shop}/shift-templates"),
+        Some(json!({ "name": "Sáng", "startTime": "07:00", "endTime": "11:00" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{a_tpl}");
+    let a_tpl = a_tpl["id"].as_str().unwrap().to_owned();
+    let (status, a_shift) = new_work_shift(
+        &ctx,
+        &a.owner_token,
+        &a_shop,
+        json!({ "userId": a_staff, "workDate": "2027-01-04", "templateId": a_tpl }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{a_shift}");
+    let a_shift = a_shift["id"].as_str().unwrap().to_owned();
+    seed_attendance(&ctx, &a, &a_shift).await;
+    {
+        let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+        let user = Uuid::parse_str(&a_staff).unwrap();
+        sqlx::query(
+            "INSERT INTO leave_requests (id, tenant_id, user_id, kind, start_date, end_date, days, unpaid_days, \
+               created_by) VALUES ($1, $2, $3, 'unpaid', '2027-01-10', '2027-01-10', 1, 1, $3)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(a.id)
+        .bind(user)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    // B không đọc / sửa được gì của A: 404 như không tồn tại.
+    let (_, list) = owner_call(&ctx, &b, Method::GET, "/api/employees", None).await;
+    let ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["userId"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&b_staff.as_str()));
+    assert!(!ids.contains(&a_staff.as_str()));
+    for (method, path, body) in [
+        (Method::GET, format!("/api/employees/{a_staff}"), None),
+        (
+            Method::PATCH,
+            format!("/api/employees/{a_staff}"),
+            Some(json!({ "jobTitle": "x" })),
+        ),
+        (
+            Method::PUT,
+            format!("/api/employees/{a_staff}/leave-allowance/2027"),
+            Some(json!({ "days": 1 })),
+        ),
+        (Method::GET, format!("/api/shops/{a_shop}/shift-templates"), None),
+        (
+            Method::PATCH,
+            format!("/api/shift-templates/{a_tpl}"),
+            Some(json!({ "name": "x" })),
+        ),
+        (
+            Method::GET,
+            format!("/api/shops/{a_shop}/work-shifts?from=2027-01-04&to=2027-01-10"),
+            None,
+        ),
+        (
+            Method::PATCH,
+            format!("/api/work-shifts/{a_shift}"),
+            Some(json!({ "startTime": "08:00" })),
+        ),
+        (Method::DELETE, format!("/api/work-shifts/{a_shift}"), None),
+    ] {
+        let (status, _) = owner_call(&ctx, &b, method.clone(), &path, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
+    // B xếp người của A vào quán B / dùng ca mẫu của A: bị chặn.
+    let (status, _) = new_work_shift(
+        &ctx,
+        &b.owner_token,
+        &b_shop,
+        json!({ "userId": a_staff, "workDate": "2027-01-04", "startTime": "07:00", "endTime": "09:00" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = new_work_shift(
+        &ctx,
+        &b.owner_token,
+        &b_shop,
+        json!({ "userId": b_staff, "workDate": "2027-01-04", "templateId": a_tpl }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Ở mức DB: transaction của B không thấy dòng nào của A, không ghi được dòng mang tenant A.
+    let tables = [
+        "employee_profiles",
+        "leave_allowances",
+        "shift_templates",
+        "shifts",
+        "attendances",
+        "leave_requests",
+    ];
+    let mut tx = db::tenant_tx(&ctx.pool, b.id).await.unwrap();
+    for table in tables {
+        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {table} WHERE tenant_id = $1"
+        )))
+        .bind(a.id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(n, 0, "{table}");
+    }
+    let err = sqlx::query("INSERT INTO leave_allowances (tenant_id, user_id, year, days) VALUES ($1, $2, 2027, 1)")
+        .bind(a.id)
+        .bind(Uuid::parse_str(&a_staff).unwrap())
+        .execute(&mut *tx)
+        .await;
+    assert!(err.is_err(), "RLS WITH CHECK phải chặn");
+    drop(tx);
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    for table in tables {
+        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert!(n > 0, "{table}");
+    }
+}
+
+#[tokio::test]
+async fn employee_profiles_hide_sensitive_fields() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let shop1 = first_shop(&ctx, &t).await;
+    let shop2 = new_shop(&ctx, &t, "Quán Hai").await;
+    let manager_token = user_token(&ctx, &t, "quanly", "Manager", vec![&shop1]).await;
+    let manager = me_id(&ctx, &manager_token).await;
+    let staff1_token = user_token(&ctx, &t, "nv1", "Staff", vec![&shop1]).await;
+    let staff1 = me_id(&ctx, &staff1_token).await;
+    let staff2_token = user_token(&ctx, &t, "nv2", "Staff", vec![&shop2]).await;
+    let staff2 = me_id(&ctx, &staff2_token).await;
+    let owner = me_id(&ctx, &t.owner_token).await;
+
+    // Chủ quán ghi đủ hồ sơ, kể cả CCCD / tài khoản ngân hàng.
+    let (status, body) = owner_call(
+        &ctx,
+        &t,
+        Method::PATCH,
+        &format!("/api/employees/{staff1}"),
+        Some(json!({
+            "idNumber": "0012 3456 7890", "bankBin": "970436", "bankAccountNo": "0123456789",
+            "bankAccountName": "NGUYEN VAN A", "address": "1 Lê Lợi", "jobTitle": "Pha chế",
+            "birthDate": "2000-05-01", "gender": "male", "hiredOn": "2026-01-02",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["sensitive"]["idNumber"], "001234567890");
+    assert_eq!(body["sensitive"]["bankAccountNo"], "0123456789");
+    assert_eq!(body["jobTitle"], "Pha chế");
+    assert_eq!(body["birthDate"], "2000-05-01");
+    assert_eq!(body["leaveAllowance"]["days"], 12.0);
+    assert_eq!(body["leaveAllowance"]["custom"], false);
+    // Kiểm dữ liệu.
+    for bad in [
+        json!({ "idNumber": "12345" }),
+        json!({ "gender": "nam" }),
+        json!({ "birthDate": "01/05/2000" }),
+        json!({ "leftOn": "2025-12-31" }),
+        json!({ "bankBin": "" }),
+    ] {
+        let (status, _) = owner_call(
+            &ctx,
+            &t,
+            Method::PATCH,
+            &format!("/api/employees/{staff1}"),
+            Some(bad.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // Quản lý: chính mình + người cùng quán, không có trường nhạy cảm; không sửa được.
+    let (status, list) = call(&ctx.app, Method::GET, "/api/employees", Some(&manager_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["userId"].as_str().unwrap())
+        .collect();
+    ids.sort();
+    let mut expected = vec![manager.as_str(), staff1.as_str()];
+    expected.sort();
+    assert_eq!(ids, expected);
+    assert!(list.as_array().unwrap().iter().all(|e| e["sensitive"].is_null()));
+    let text = list.to_string();
+    assert!(!text.contains("001234567890") && !text.contains("0123456789"), "{text}");
+    let (status, body) = call(
+        &ctx.app,
+        Method::GET,
+        &format!("/api/employees/{staff1}"),
+        Some(&manager_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["sensitive"].is_null());
+    assert_eq!(body["address"], "1 Lê Lợi");
+    assert!(!body.to_string().contains("001234567890"));
+    for other in [&staff2, &owner] {
+        let (status, _) = call(
+            &ctx.app,
+            Method::GET,
+            &format!("/api/employees/{other}"),
+            Some(&manager_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let (status, _) = call(
+        &ctx.app,
+        Method::PATCH,
+        &format!("/api/employees/{staff1}"),
+        Some(&manager_token),
+        Some(json!({ "jobTitle": "x" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Nhân viên: chỉ hồ sơ mình, không có trường nhạy cảm (kể cả của mình).
+    let (_, list) = call(&ctx.app, Method::GET, "/api/employees", Some(&staff1_token), None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["userId"], staff1.as_str());
+    assert!(list[0]["sensitive"].is_null());
+    for other in [&staff2, &manager] {
+        let (status, _) = call(
+            &ctx.app,
+            Method::GET,
+            &format!("/api/employees/{other}"),
+            Some(&staff1_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    // Tự sửa SĐT, địa chỉ, liên hệ khẩn cấp; gửi kèm CCCD bị bỏ qua.
+    let (status, body) = call(
+        &ctx.app,
+        Method::PATCH,
+        "/api/me/profile",
+        Some(&staff1_token),
+        Some(
+            json!({ "phone": "0901 234 567", "address": "2 Hai Bà Trưng", "emergencyName": "Mẹ",
+                     "emergencyPhone": "0912345678", "idNumber": "999999999" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["phone"], "0901234567");
+    assert_eq!(body["address"], "2 Hai Bà Trưng");
+    assert_eq!(body["emergencyName"], "Mẹ");
+    assert!(body["sensitive"].is_null());
+    let (_, body) = owner_call(&ctx, &t, Method::GET, &format!("/api/employees/{staff1}"), None).await;
+    assert_eq!(body["sensitive"]["idNumber"], "001234567890");
+    assert_eq!(body["jobTitle"], "Pha chế");
+
+    // Xoá CCCD bằng chuỗi rỗng.
+    let (_, body) = owner_call(
+        &ctx,
+        &t,
+        Method::PATCH,
+        &format!("/api/employees/{staff1}"),
+        Some(json!({ "idNumber": "" })),
+    )
+    .await;
+    assert!(body["sensitive"]["idNumber"].is_null());
+
+    // Nhật ký: có tên trường nhạy cảm đã đổi, không có giá trị.
+    let (_, log) = owner_call(&ctx, &t, Method::GET, "/api/audit-log?action=employee.update", None).await;
+    let text = log.to_string();
+    assert!(log["total"].as_i64().unwrap() >= 3, "{text}");
+    assert!(
+        !text.contains("001234567890") && !text.contains("0123456789") && !text.contains("970436"),
+        "{text}"
+    );
+    assert!(!text.contains("NGUYEN VAN A") && !text.contains("999999999"), "{text}");
+    let first = log["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["changes"]["jobTitle"].is_object())
+        .unwrap();
+    assert_eq!(first["changes"]["idNumber"], "đã đổi");
+    assert_eq!(first["changes"]["bankAccountNo"], "đã đổi");
+    assert_eq!(first["changes"]["jobTitle"]["to"], "Pha chế");
+    assert_eq!(first["targetId"], staff1.as_str());
+
+    // Phép năm: chỉ Chủ quán; bước 0,5; null = theo mặc định.
+    let year = body["leaveAllowance"]["year"].as_i64().unwrap();
+    let path = format!("/api/employees/{staff1}/leave-allowance/{year}");
+    let (status, _) = call(
+        &ctx.app,
+        Method::PUT,
+        &path,
+        Some(&manager_token),
+        Some(json!({ "days": 14 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = owner_call(&ctx, &t, Method::PUT, &path, Some(json!({ "days": 12.3 }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = owner_call(&ctx, &t, Method::PUT, &path, Some(json!({ "days": 14.5 }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "userId": staff1, "year": year, "days": 14.5, "custom": true })
+    );
+    let (_, body) = call(
+        &ctx.app,
+        Method::GET,
+        &format!("/api/employees/{staff1}"),
+        Some(&staff1_token),
+        None,
+    )
+    .await;
+    assert_eq!(body["leaveAllowance"]["days"], 14.5);
+    let (_, log) = owner_call(
+        &ctx,
+        &t,
+        Method::GET,
+        "/api/audit-log?action=leave_allowance.update",
+        None,
+    )
+    .await;
+    assert_eq!(log["items"][0]["changes"]["days"], json!({ "from": 12.0, "to": 14.5 }));
+
+    // Cài đặt cửa hàng: 3 trường mới; phép mặc định đổi theo.
+    let (status, body) = owner_call(
+        &ctx,
+        &t,
+        Method::PATCH,
+        "/api/tenant",
+        Some(json!({ "lateGraceMinutes": 10, "earlyCheckinMinutes": 30, "defaultLeaveDays": 10.5 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["lateGraceMinutes"], 10);
+    assert_eq!(body["earlyCheckinMinutes"], 30);
+    assert_eq!(body["defaultLeaveDays"], 10.5);
+    for bad in [
+        json!({ "lateGraceMinutes": 61 }),
+        json!({ "earlyCheckinMinutes": -1 }),
+        json!({ "defaultLeaveDays": 10.2 }),
+    ] {
+        let (status, _) = owner_call(&ctx, &t, Method::PATCH, "/api/tenant", Some(bad.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let (status, _) = call(
+        &ctx.app,
+        Method::PATCH,
+        "/api/tenant",
+        Some(&manager_token),
+        Some(json!({ "lateGraceMinutes": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, body) = owner_call(&ctx, &t, Method::PUT, &path, Some(json!({ "days": null }))).await;
+    assert_eq!(body["days"], 10.5);
+    assert_eq!(body["custom"], false);
+    let (_, me) = call(&ctx.app, Method::GET, "/api/auth/me", Some(&staff1_token), None).await;
+    assert_eq!(me["tenant"]["lateGraceMinutes"], 10);
+
+    // IP của quán: chuẩn hoá, bỏ trùng, tối đa 5.
+    let (status, body) = owner_call(
+        &ctx,
+        &t,
+        Method::PATCH,
+        &format!("/api/shops/{shop1}"),
+        Some(json!({ "allowedIps": ["1.2.3.4", " 1.2.3.4 ", "2001:DB8::1"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["allowedIps"], json!(["1.2.3.4", "2001:db8::1"]));
+    let six: Vec<String> = (1..=6).map(|i| format!("10.0.0.{i}")).collect();
+    for bad in [json!({ "allowedIps": six }), json!({ "allowedIps": ["abc"] })] {
+        let (status, _) = owner_call(&ctx, &t, Method::PATCH, &format!("/api/shops/{shop1}"), Some(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (_, shops) = call(&ctx.app, Method::GET, "/api/shops", Some(&staff1_token), None).await;
+    assert_eq!(shops[0]["allowedIps"], json!(["1.2.3.4", "2001:db8::1"]));
+}
+
+#[tokio::test]
+async fn work_shifts_templates_overlap_and_copy_week() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let s1 = first_shop(&ctx, &t).await;
+    let s2 = new_shop(&ctx, &t, "Quán Hai").await;
+    let m_token = user_token(&ctx, &t, "quanly", "Manager", vec![&s1]).await;
+    let a_token = user_token(&ctx, &t, "nva", "Staff", vec![&s1, &s2]).await;
+    let a = me_id(&ctx, &a_token).await;
+    let b_token = user_token(&ctx, &t, "nvb", "Staff", vec![&s2]).await;
+    let b = me_id(&ctx, &b_token).await;
+    let c_token = user_token(&ctx, &t, "nvc", "Staff", vec![&s1]).await;
+    let c = me_id(&ctx, &c_token).await;
+    let tpl_path = format!("/api/shops/{s1}/shift-templates");
+
+    // Ca mẫu: Quản lý tạo; Nhân viên xem được, không tạo được; trùng tên, nghỉ ≥ ca bị chặn; qua đêm được.
+    let (status, sang) = call(
+        &ctx.app,
+        Method::POST,
+        &tpl_path,
+        Some(&m_token),
+        Some(json!({ "name": "Sáng", "startTime": "07:00", "endTime": "11:00", "breakMinutes": 15 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sang}");
+    assert_eq!(sang["startTime"], "07:00");
+    let sang_id = sang["id"].as_str().unwrap().to_owned();
+    let (status, _) = call(
+        &ctx.app,
+        Method::POST,
+        &tpl_path,
+        Some(&a_token),
+        Some(json!({ "name": "X", "startTime": "07:00", "endTime": "08:00" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for (bad, want) in [
+        (
+            json!({ "name": "sáng", "startTime": "12:00", "endTime": "13:00" }),
+            StatusCode::CONFLICT,
+        ),
+        (
+            json!({ "name": "Y", "startTime": "12:00", "endTime": "13:00", "breakMinutes": 60 }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "name": "Y", "startTime": "12:00", "endTime": "12:00" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "name": "Y", "startTime": "7:00", "endTime": "12:00" }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (status, _) = call(&ctx.app, Method::POST, &tpl_path, Some(&m_token), Some(bad.clone())).await;
+        assert_eq!(status, want, "{bad}");
+    }
+    let (status, dem) = call(
+        &ctx.app,
+        Method::POST,
+        &tpl_path,
+        Some(&m_token),
+        Some(json!({ "name": "Đêm", "startTime": "22:00", "endTime": "06:00" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{dem}");
+    let dem_id = dem["id"].as_str().unwrap().to_owned();
+    let (status, list) = call(&ctx.app, Method::GET, &tpl_path, Some(&a_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    let (status, _) = call(&ctx.app, Method::GET, &tpl_path, Some(&b_token), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Xếp ca theo ca mẫu: giờ địa phương (UTC+7) → UTC.
+    let (status, first) = new_work_shift(
+        &ctx,
+        &m_token,
+        &s1,
+        json!({ "userId": a, "workDate": "2027-01-04", "templateId": sang_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["startsAt"], "2027-01-04T00:00:00Z");
+    assert_eq!(first["endsAt"], "2027-01-04T04:00:00Z");
+    assert_eq!(first["name"], "Sáng");
+    assert_eq!(first["breakMinutes"], 15);
+    assert_eq!(first["hasAttendance"], false);
+    let first_id = first["id"].as_str().unwrap().to_owned();
+
+    // Người không được gán quán: chặn (Q16). Nhân viên không xếp được.
+    let (status, body) = new_work_shift(
+        &ctx,
+        &m_token,
+        &s1,
+        json!({ "userId": b, "workDate": "2027-01-04", "templateId": sang_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _) = new_work_shift(
+        &ctx,
+        &a_token,
+        &s1,
+        json!({ "userId": a, "workDate": "2027-01-05", "templateId": sang_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Chồng giờ cùng người ở quán khác: chặn (Q17); sát giờ thì được.
+    let (status, body) = new_work_shift(
+        &ctx,
+        &t.owner_token,
+        &s2,
+        json!({ "userId": a, "workDate": "2027-01-04", "startTime": "10:30", "endTime": "12:00" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["message"].as_str().unwrap().contains("Trùng giờ"));
+    let (status, s2_shift) = new_work_shift(
+        &ctx,
+        &t.owner_token,
+        &s2,
+        json!({ "userId": a, "workDate": "2027-01-04", "startTime": "11:00", "endTime": "13:00" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{s2_shift}");
+
+    // Ca qua đêm tính vào ngày bắt đầu; ca sáng hôm sau chồng phần đuôi bị chặn.
+    let (status, night) = new_work_shift(
+        &ctx,
+        &m_token,
+        &s1,
+        json!({ "userId": a, "workDate": "2027-01-04", "templateId": dem_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{night}");
+    assert_eq!(night["workDate"], "2027-01-04");
+    assert_eq!(night["endsAt"], "2027-01-04T23:00:00Z");
+    let (status, _) = new_work_shift(
+        &ctx,
+        &m_token,
+        &s1,
+        json!({ "userId": a, "workDate": "2027-01-05", "startTime": "05:00", "endTime": "08:00" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Hai request song song cho cùng người, cùng giờ: chỉ một thành công (khoá dòng users).
+    let body = json!({ "userId": c, "workDate": "2027-01-06", "startTime": "14:00", "endTime": "18:00" });
+    let (r1, r2) = tokio::join!(
+        new_work_shift(&ctx, &m_token, &s1, body.clone()),
+        new_work_shift(&ctx, &t.owner_token, &s1, body.clone()),
+    );
+    let mut statuses = [r1.0, r2.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+
+    // Lịch: Nhân viên xem cả quán mình (Q15); không làm ở quán → 404; khoảng ngày bắt buộc, tối đa 62 ngày.
+    let week = format!("/api/shops/{s1}/work-shifts?from=2027-01-04&to=2027-01-10");
+    let (status, list) = call(&ctx.app, Method::GET, &week, Some(&c_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 3, "{list}");
+    let (status, _) = call(&ctx.app, Method::GET, &week, Some(&b_token), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(
+        &ctx.app,
+        Method::GET,
+        &format!("/api/shops/{s1}/work-shifts?from=2027-01-01&to=2027-03-31"),
+        Some(&m_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(
+        &ctx.app,
+        Method::GET,
+        &format!("/api/shops/{s1}/work-shifts"),
+        Some(&m_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Ca thu ngân vẫn ở `/shops/{id}/shifts`.
+    let (status, _) = call(
+        &ctx.app,
+        Method::GET,
+        &format!("/api/shops/{s1}/shifts"),
+        Some(&m_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Sửa giờ riêng một ca: kiểm chồng giờ (bỏ qua chính nó).
+    let shift_path = format!("/api/work-shifts/{first_id}");
+    let (status, _) = call(
+        &ctx.app,
+        Method::PATCH,
+        &shift_path,
+        Some(&m_token),
+        Some(json!({ "endTime": "11:30" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, body) = call(
+        &ctx.app,
+        Method::PATCH,
+        &shift_path,
+        Some(&m_token),
+        Some(json!({ "endTime": "10:30" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["endTime"], "10:30");
+    assert_eq!(body["templateId"], sang_id.as_str());
+    let (status, _) = call(
+        &ctx.app,
+        Method::PATCH,
+        &shift_path,
+        Some(&m_token),
+        Some(json!({ "userId": b })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Ca đã có lượt chấm: không xoá, không đổi người / ngày, vẫn sửa giờ (Q31).
+    seed_attendance(&ctx, &t, &first_id).await;
+    let (status, _) = call(&ctx.app, Method::DELETE, &shift_path, Some(&m_token), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = call(
+        &ctx.app,
+        Method::PATCH,
+        &shift_path,
+        Some(&m_token),
+        Some(json!({ "userId": c })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = call(
+        &ctx.app,
+        Method::PATCH,
+        &shift_path,
+        Some(&m_token),
+        Some(json!({ "workDate": "2027-01-07" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, body) = call(
+        &ctx.app,
+        Method::PATCH,
+        &shift_path,
+        Some(&m_token),
+        Some(json!({ "startTime": "07:30" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hasAttendance"], true);
+    // Quản lý không làm ở quán Hai: không thấy ca ở đó.
+    let s2_path = format!("/api/work-shifts/{}", s2_shift["id"].as_str().unwrap());
+    let (status, _) = call(&ctx.app, Method::DELETE, &s2_path, Some(&m_token), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Chép tuần: A (2 ca) chép được ca đêm, ca sáng trùng ca A đã có ở quán Hai tuần sau; C bị bỏ gán quán.
+    let (status, _) = new_work_shift(
+        &ctx,
+        &t.owner_token,
+        &s2,
+        json!({ "userId": a, "workDate": "2027-01-11", "startTime": "08:00", "endTime": "09:00" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = owner_call(
+        &ctx,
+        &t,
+        Method::PATCH,
+        &format!("/api/users/{c}"),
+        Some(json!({ "shopIds": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let copy = format!("/api/shops/{s1}/work-shifts/copy-week");
+    let (status, _) = call(
+        &ctx.app,
+        Method::POST,
+        &copy,
+        Some(&m_token),
+        Some(json!({ "fromWeek": "2027-01-05", "toWeek": "2027-01-11" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(
+        &ctx.app,
+        Method::POST,
+        &copy,
+        Some(&a_token),
+        Some(json!({ "fromWeek": "2027-01-04", "toWeek": "2027-01-11" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = call(
+        &ctx.app,
+        Method::POST,
+        &copy,
+        Some(&m_token),
+        Some(json!({ "fromWeek": "2027-01-04", "toWeek": "2027-01-11" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["created"], 1, "{body}");
+    let skipped = body["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 2, "{body}");
+    assert!(skipped.iter().any(|s| s["userId"] == a.as_str()
+        && s["workDate"] == "2027-01-11"
+        && s["reason"].as_str().unwrap().contains("Trùng giờ")));
+    assert!(skipped
+        .iter()
+        .any(|s| s["userId"] == c.as_str() && s["workDate"] == "2027-01-13"));
+    let (_, next) = call(
+        &ctx.app,
+        Method::GET,
+        &format!("/api/shops/{s1}/work-shifts?from=2027-01-11&to=2027-01-17"),
+        Some(&m_token),
+        None,
+    )
+    .await;
+    let next = next.as_array().unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0]["name"], "Đêm");
+    assert_eq!(next[0]["startsAt"], "2027-01-11T15:00:00Z");
+    assert!(next[0]["leaveRequestId"].is_null());
+
+    // Xoá ca chưa chấm: 204; nhật ký shift.*.
+    let (status, _) = call(
+        &ctx.app,
+        Method::DELETE,
+        &format!("/api/work-shifts/{}", next[0]["id"].as_str().unwrap()),
+        Some(&m_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    for action in [
+        "shift.create",
+        "shift.update",
+        "shift.delete",
+        "shift.copy_week",
+        "shift_template.create",
+    ] {
+        let (_, log) = owner_call(&ctx, &t, Method::GET, &format!("/api/audit-log?action={action}"), None).await;
+        assert!(log["total"].as_i64().unwrap() >= 1, "{action}");
+    }
+}
+
+// ----------------------------------------------------------------------
+// Nhân sự T2: chấm công, quản lý công, đơn nghỉ, bảng công.
+
+/// Ca ghi thẳng quanh hiện tại (lệch `start` / `end` phút so với `now()`), để thử chấm công theo giờ server.
+async fn seed_shift_now(ctx: &Ctx, t: &Tenant, shop: &str, user: &str, start: i32, end: i32) -> String {
+    let mut tx = db::tenant_tx(&ctx.pool, t.id).await.unwrap();
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO shifts (id, tenant_id, shop_id, user_id, work_date, starts_at, ends_at, created_by) \
+         SELECT $1, t.id, $2, $3, ((now() + make_interval(mins => $4)) AT TIME ZONE t.timezone)::date, \
+           now() + make_interval(mins => $4), now() + make_interval(mins => $5), $3 \
+         FROM tenants t WHERE t.id = app_tenant_id()",
+    )
+    .bind(id)
+    .bind(Uuid::parse_str(shop).unwrap())
+    .bind(Uuid::parse_str(user).unwrap())
+    .bind(start)
+    .bind(end)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    id.to_string()
+}
+
+async fn post(ctx: &Ctx, token: &str, path: &str, body: Value) -> (StatusCode, Value) {
+    call(&ctx.app, Method::POST, path, Some(token), Some(body)).await
+}
+
+async fn patch(ctx: &Ctx, token: &str, path: &str, body: Value) -> (StatusCode, Value) {
+    call(&ctx.app, Method::PATCH, path, Some(token), Some(body)).await
+}
+
+async fn get(ctx: &Ctx, token: &str, path: &str) -> (StatusCode, Value) {
+    call(&ctx.app, Method::GET, path, Some(token), None).await
+}
+
+fn iso(t: chrono::DateTime<chrono::Utc>) -> String {
+    t.to_rfc3339()
+}
+
+fn ago(minutes: i64) -> String {
+    iso(chrono::Utc::now() - chrono::Duration::minutes(minutes))
+}
+
+/// Số dòng nhật ký `action` của cửa hàng.
+async fn audit_count(ctx: &Ctx, t: &Tenant, action: &str) -> i64 {
+    let (_, log) = owner_call(ctx, t, Method::GET, &format!("/api/audit-log?action={action}"), None).await;
+    log["total"].as_i64().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attendance_check_in_out_and_manage() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &t).await;
+    let staff_token = user_token(&ctx, &t, "nv1", "Staff", vec![&shop]).await;
+    let staff = me_id(&ctx, &staff_token).await;
+    let staff2_token = user_token(&ctx, &t, "nv2", "Staff", vec![&shop]).await;
+    let staff2 = me_id(&ctx, &staff2_token).await;
+    let mgr_token = user_token(&ctx, &t, "ql1", "Manager", vec![&shop]).await;
+    let mgr = me_id(&ctx, &mgr_token).await;
+    let check_in = json!({ "shopId": shop });
+
+    // Ca bắt đầu 30 phút trước, hết sau 3 giờ: vào bây giờ khớp ca, muộn ~30 phút.
+    let shift = seed_shift_now(&ctx, &t, &shop, &staff, -30, 180).await;
+    let (status, a) = post(&ctx, &staff_token, "/api/attendance/check-in", check_in.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{a}");
+    assert_eq!(a["shiftId"], json!(shift));
+    assert_eq!(a["unscheduled"], false);
+    assert_eq!(a["offSite"], false);
+    assert_eq!(a["createdBy"], json!(staff));
+    let late = a["lateMinutes"].as_i64().unwrap();
+    assert!((29..=31).contains(&late), "{late}");
+    let a_id = a["id"].as_str().unwrap().to_owned();
+    // Đang có lượt mở: vào lại → 409; `me` trả lượt mở + ca.
+    let (status, _) = post(&ctx, &staff_token, "/api/attendance/check-in", check_in.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, me) = get(&ctx, &staff_token, "/api/attendance/me").await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    assert_eq!(me["open"]["id"], json!(a_id));
+    assert_eq!(me["shifts"][0]["id"], json!(shift));
+    assert_eq!(me["shifts"][0]["attendanceId"], json!(a_id));
+    // Chấm ra ngay: về sớm ~3 giờ, công 0.
+    let (status, out) = post(&ctx, &staff_token, "/api/attendance/check-out", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert!(out["checkOutAt"].is_string());
+    assert!(out["earlyMinutes"].as_i64().unwrap() >= 175, "{out}");
+    assert_eq!(out["workedMinutes"], 0);
+    let (status, _) = post(&ctx, &staff_token, "/api/attendance/check-out", json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // Ca đã có lượt hợp lệ: vào lại thành ngoài lịch thì được, nhưng không gắn lại ca đó — thử sau với nv2.
+
+    // Quán có IP: chấm từ IP khác → ngoài quán (không chặn). Hai request song song → đúng một lượt mở.
+    let (status, _) = owner_call(
+        &ctx,
+        &t,
+        Method::PATCH,
+        &format!("/api/shops/{shop}"),
+        Some(json!({ "allowedIps": ["203.0.113.5"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (r1, r2) = tokio::join!(
+        post(&ctx, &staff2_token, "/api/attendance/check-in", check_in.clone()),
+        post(&ctx, &staff2_token, "/api/attendance/check-in", check_in.clone()),
+    );
+    let mut statuses = [r1.0, r2.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT], "{} {}", r1.1, r2.1);
+    let open2 = if r1.0 == StatusCode::OK { r1.1 } else { r2.1 };
+    assert_eq!(open2["offSite"], true);
+    assert_eq!(open2["unscheduled"], true);
+    assert_eq!(open2["workedMinutes"], 0);
+    let open2_id = open2["id"].as_str().unwrap().to_owned();
+    {
+        let mut tx = db::tenant_tx(&ctx.pool, t.id).await.unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM attendances WHERE user_id = $1")
+            .bind(Uuid::parse_str(&staff2).unwrap())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    // Nhân viên không xem công của quán; Quản lý xem kèm cờ.
+    let today = (chrono::Utc::now() + chrono::Duration::hours(7)).date_naive();
+    let range = format!(
+        "from={}&to={}",
+        today - chrono::Duration::days(2),
+        today + chrono::Duration::days(1)
+    );
+    let list_path = format!("/api/shops/{shop}/attendances?{range}");
+    let (status, _) = get(&ctx, &staff_token, &list_path).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, list) = get(&ctx, &mgr_token, &list_path).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&a_id.as_str()) && ids.contains(&open2_id.as_str()));
+    let row2 = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == json!(open2_id))
+        .unwrap();
+    assert_eq!(row2["missingCheckOut"], false);
+    assert_eq!(row2["checkOutLocked"], false);
+
+    // Q12: Quản lý không sửa công của mình; Chủ quán sửa được. Lý do bắt buộc.
+    let (status, own) = post(&ctx, &mgr_token, "/api/attendance/check-in", check_in.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    let own_id = own["id"].as_str().unwrap().to_owned();
+    let (status, _) = patch(
+        &ctx,
+        &mgr_token,
+        &format!("/api/attendances/{own_id}"),
+        json!({ "approved": true, "reason": "tự duyệt" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = patch(
+        &ctx,
+        &t.owner_token,
+        &format!("/api/attendances/{own_id}"),
+        json!({ "approved": true, "reason": "Chủ quán duyệt" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["approvedAt"].is_string());
+    let (status, _) = patch(
+        &ctx,
+        &mgr_token,
+        &format!("/api/attendances/{open2_id}"),
+        json!({ "approved": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Duyệt ngoài lịch kèm sửa giờ vào lùi 3 giờ; chấm ra → công ~180 phút.
+    let (status, body) = patch(
+        &ctx,
+        &mgr_token,
+        &format!("/api/attendances/{open2_id}"),
+        json!({ "checkInAt": ago(180), "approved": true, "reason": "Quên chấm vào" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["approvedBy"], json!(mgr));
+    assert_eq!(body["edited"], true);
+    assert_eq!(body["workedMinutes"], 0);
+    let (status, out2) = post(&ctx, &staff2_token, "/api/attendance/check-out", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{out2}");
+    let worked = out2["workedMinutes"].as_i64().unwrap();
+    assert!((179..=181).contains(&worked), "{worked}");
+
+    // Làm thêm chỉ cho lượt có ca (Q20).
+    let (status, body) = patch(
+        &ctx,
+        &mgr_token,
+        &format!("/api/attendances/{a_id}"),
+        json!({ "overtimeMinutes": 15, "reason": "Ở lại dọn" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["workedMinutes"], 15);
+    let (status, _) = patch(
+        &ctx,
+        &mgr_token,
+        &format!("/api/attendances/{open2_id}"),
+        json!({ "overtimeMinutes": 15, "reason": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Thêm tay: ngoài lịch 2 giờ hôm qua, được duyệt luôn. Không thêm cho chính mình, không giờ tương lai.
+    let manual_path = format!("/api/shops/{shop}/attendances");
+    let (status, manual) = post(
+        &ctx,
+        &mgr_token,
+        &manual_path,
+        json!({ "userId": staff, "checkInAt": ago(26 * 60), "checkOutAt": ago(24 * 60), "reason": "Máy hỏng" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{manual}");
+    assert_eq!(manual["workedMinutes"], 120);
+    assert_eq!(manual["edited"], true);
+    assert_eq!(manual["createdBy"], json!(mgr));
+    assert!(manual["approvedAt"].is_string());
+    let manual_id = manual["id"].as_str().unwrap().to_owned();
+    let (status, _) = post(
+        &ctx,
+        &mgr_token,
+        &manual_path,
+        json!({ "userId": mgr, "checkInAt": ago(300), "checkOutAt": ago(240), "reason": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = post(
+        &ctx,
+        &mgr_token,
+        &manual_path,
+        json!({ "userId": staff, "checkInAt": ago(-60), "reason": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Gắn ca đã có lượt hợp lệ → 409.
+    let (status, _) = post(
+        &ctx,
+        &mgr_token,
+        &manual_path,
+        json!({ "userId": staff, "shiftId": shift, "checkInAt": ago(20), "checkOutAt": ago(10), "reason": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Huỷ lượt: bắt buộc lý do; huỷ rồi không sửa / huỷ lại.
+    let void_path = format!("/api/attendances/{manual_id}/void");
+    let (status, _) = post(&ctx, &mgr_token, &void_path, json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = post(&ctx, &mgr_token, &void_path, json!({ "reason": "Nhập nhầm" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["voidedAt"].is_string());
+    assert_eq!(body["voidReason"], "Nhập nhầm");
+    let (status, _) = post(&ctx, &mgr_token, &void_path, json!({ "reason": "lần nữa" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = patch(
+        &ctx,
+        &mgr_token,
+        &format!("/api/attendances/{manual_id}"),
+        json!({ "overtimeMinutes": 1, "reason": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    for action in [
+        "attendance.create",
+        "attendance.edit",
+        "attendance.approve",
+        "attendance.void",
+    ] {
+        assert!(audit_count(&ctx, &t, action).await >= 1, "{action}");
+    }
+    let (_, log) = owner_call(&ctx, &t, Method::GET, "/api/audit-log?action=attendance.void", None).await;
+    assert_eq!(log["items"][0]["changes"]["voidReason"]["to"], "Nhập nhầm");
+
+    // Sửa giờ ca đã có lượt chấm → tính lại muộn / công.
+    let past = chrono::Datelike::year(&chrono::Utc::now()) - 1;
+    let (status, ws) = new_work_shift(
+        &ctx,
+        &t.owner_token,
+        &shop,
+        json!({ "userId": staff, "workDate": format!("{past}-01-05"), "startTime": "08:00", "endTime": "12:00" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ws}");
+    let ws_id = ws["id"].as_str().unwrap().to_owned();
+    let seeded = {
+        let mut tx = db::tenant_tx(&ctx.pool, t.id).await.unwrap();
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO attendances (id, tenant_id, shop_id, user_id, shift_id, check_in_at, check_out_at, created_by) \
+             SELECT $1, tenant_id, shop_id, user_id, id, starts_at + interval '20 minutes', ends_at, user_id \
+             FROM shifts WHERE id = $2",
+        )
+        .bind(id)
+        .bind(Uuid::parse_str(&ws_id).unwrap())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        id
+    };
+    let minutes = |start: &'static str| {
+        let (ctx, t, ws_id) = (&ctx, &t, ws_id.clone());
+        async move {
+            let (status, body) = owner_call(
+                ctx,
+                t,
+                Method::PATCH,
+                &format!("/api/work-shifts/{ws_id}"),
+                Some(json!({ "startTime": start })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let mut tx = db::tenant_tx(&ctx.pool, t.id).await.unwrap();
+            let row: (i32, i32) = sqlx::query_as("SELECT late_minutes, worked_minutes FROM attendances WHERE id = $1")
+                .bind(seeded)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            row
+        }
+    };
+    // Vào 08:20: ca 08:10 → muộn 10, công 08:20–12:00; ca 08:17 → trong du di.
+    assert_eq!(minutes("08:10").await, (10, 220));
+    assert_eq!(minutes("08:17").await, (0, 220));
+}
+
+#[tokio::test]
+async fn leave_requests_flow() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &t).await;
+    let shop2 = new_shop(&ctx, &t, "Quán hai").await;
+    let staff_token = user_token(&ctx, &t, "nv1", "Staff", vec![&shop]).await;
+    let staff = me_id(&ctx, &staff_token).await;
+    let mgr_token = user_token(&ctx, &t, "ql1", "Manager", vec![&shop]).await;
+    let mgr = me_id(&ctx, &mgr_token).await;
+    let mgr2_token = user_token(&ctx, &t, "ql2", "Manager", vec![&shop2]).await;
+    let y = chrono::Datelike::year(&chrono::Utc::now()) + 1;
+
+    let (status, _) = owner_call(
+        &ctx,
+        &t,
+        Method::PUT,
+        &format!("/api/employees/{staff}/leave-allowance/{y}"),
+        Some(json!({ "days": 2 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for (day, start, end) in [
+        ("01", "08:00", "12:00"),
+        ("02", "13:00", "17:00"),
+        ("03", "08:00", "12:00"),
+    ] {
+        let (status, body) = new_work_shift(
+            &ctx,
+            &t.owner_token,
+            &shop,
+            json!({ "userId": staff, "workDate": format!("{y}-03-{day}"), "startTime": start, "endTime": end }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let shifts_path = format!("/api/shops/{shop}/work-shifts?from={y}-03-01&to={y}-03-03");
+
+    // Xin 3 ngày phép năm khi còn 2 → 2 phép năm + 1 không lương.
+    let (status, req) = post(
+        &ctx,
+        &staff_token,
+        "/api/leave-requests",
+        json!({ "kind": "annual", "startDate": format!("{y}-03-01"), "endDate": format!("{y}-03-03"), "reason": "Về quê" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{req}");
+    assert_eq!(req["status"], "pending");
+    assert_eq!(req["days"], 3.0);
+    assert_eq!(req["annualDays"], 2.0);
+    assert_eq!(req["unpaidDays"], 1.0);
+    assert_eq!(req["canDecide"], false);
+    let id = req["id"].as_str().unwrap().to_owned();
+    let action = |a: &str| format!("/api/leave-requests/{id}/{a}");
+
+    // Quản lý quán khác không thấy đơn; Nhân viên không tự duyệt.
+    let (status, _) = post(&ctx, &mgr2_token, &action("approve"), json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, list2) = get(&ctx, &mgr2_token, "/api/leave-requests").await;
+    assert!(list2.as_array().unwrap().iter().all(|l| l["id"] != json!(id)));
+    let (status, _) = post(&ctx, &staff_token, &action("approve"), json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, list) = get(&ctx, &mgr_token, "/api/leave-requests?status=pending").await;
+    let row = list.as_array().unwrap().iter().find(|l| l["id"] == json!(id)).unwrap();
+    assert_eq!(row["canDecide"], true);
+
+    // Duyệt → 3 ca đánh dấu nghỉ có đơn.
+    let (status, body) = post(&ctx, &mgr_token, &action("approve"), json!({ "note": "OK" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "approved");
+    assert_eq!(body["decidedBy"], json!(mgr));
+    let (_, shifts) = get(&ctx, &t.owner_token, &shifts_path).await;
+    assert_eq!(shifts.as_array().unwrap().len(), 3);
+    assert!(shifts
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s["leaveRequestId"] == json!(id)));
+    let (status, _) = post(&ctx, &mgr_token, &action("approve"), json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Trùng đơn đã duyệt → 409. Phép đã hết: nửa ngày phép năm thành không lương.
+    let (status, _) = post(
+        &ctx,
+        &staff_token,
+        "/api/leave-requests",
+        json!({ "kind": "sick", "startDate": format!("{y}-03-02") }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, half) = post(
+        &ctx,
+        &staff_token,
+        "/api/leave-requests",
+        json!({ "kind": "annual", "startDate": format!("{y}-04-01"), "half": "am" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{half}");
+    assert_eq!(half["days"], 0.5);
+    assert_eq!(half["annualDays"], 0.0);
+    assert_eq!(half["unpaidDays"], 0.5);
+    // Rút đơn chờ; rút lại → 409.
+    let withdraw = format!("/api/leave-requests/{}/withdraw", half["id"].as_str().unwrap());
+    let (status, body) = post(&ctx, &staff_token, &withdraw, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "withdrawn");
+    let (status, _) = post(&ctx, &staff_token, &withdraw, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Huỷ đơn đã duyệt: cần lý do, chỉ người duyệt / Chủ quán; ca trở lại.
+    let (status, _) = post(&ctx, &mgr_token, &action("cancel"), json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = post(&ctx, &staff_token, &action("cancel"), json!({ "note": "x" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = post(
+        &ctx,
+        &mgr_token,
+        &action("cancel"),
+        json!({ "note": "Quán thiếu người" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "cancelled");
+    assert_eq!(body["decisionNote"], "Quán thiếu người");
+    let (_, shifts) = get(&ctx, &t.owner_token, &shifts_path).await;
+    assert!(shifts.as_array().unwrap().iter().all(|s| s["leaveRequestId"].is_null()));
+    // Phép trả lại: 1 ngày mới là phép năm.
+    let (status, again) = post(
+        &ctx,
+        &staff_token,
+        "/api/leave-requests",
+        json!({ "kind": "annual", "startDate": format!("{y}-03-05") }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["annualDays"], 1.0);
+
+    // Q27: không xin ngày đã qua; Quản lý tạo hộ thì được.
+    let (status, _) = post(
+        &ctx,
+        &staff_token,
+        "/api/leave-requests",
+        json!({ "kind": "unpaid", "startDate": "2020-01-01" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = post(
+        &ctx,
+        &mgr_token,
+        "/api/leave-requests",
+        json!({ "userId": staff, "kind": "sick", "startDate": "2020-01-02" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["createdBy"], json!(mgr));
+    assert_eq!(body["userId"], json!(staff));
+    // Quản lý quán khác không tạo hộ được; Nhân viên không tạo hộ.
+    let (status, _) = post(
+        &ctx,
+        &mgr2_token,
+        "/api/leave-requests",
+        json!({ "userId": staff, "kind": "sick", "startDate": format!("{y}-06-01") }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = post(
+        &ctx,
+        &staff_token,
+        "/api/leave-requests",
+        json!({ "userId": mgr, "kind": "sick", "startDate": format!("{y}-06-01") }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Ràng buộc ngày.
+    for bad in [
+        json!({ "kind": "annual", "startDate": format!("{y}-06-01"), "endDate": format!("{y}-06-02"), "half": "am" }),
+        json!({ "kind": "annual", "startDate": format!("{y}-12-31"), "endDate": format!("{}-01-01", y + 1) }),
+        json!({ "kind": "annual", "startDate": format!("{y}-06-02"), "endDate": format!("{y}-06-01") }),
+        json!({ "kind": "holiday", "startDate": format!("{y}-06-01") }),
+    ] {
+        let (status, _) = post(&ctx, &staff_token, "/api/leave-requests", bad.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // Đơn của Quản lý: Chủ quán duyệt, Quản lý không tự duyệt.
+    let (status, own) = post(
+        &ctx,
+        &mgr_token,
+        "/api/leave-requests",
+        json!({ "kind": "unpaid", "startDate": format!("{y}-05-01") }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    let own_approve = format!("/api/leave-requests/{}/approve", own["id"].as_str().unwrap());
+    let (status, _) = post(&ctx, &mgr_token, &own_approve, json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = post(&ctx, &t.owner_token, &own_approve, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Từ chối.
+    let reject = format!("/api/leave-requests/{}/reject", again["id"].as_str().unwrap());
+    let (status, body) = post(&ctx, &mgr_token, &reject, json!({ "note": "Trùng lịch" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "rejected");
+
+    for a in ["leave.approve", "leave.reject", "leave.cancel"] {
+        assert!(audit_count(&ctx, &t, a).await >= 1, "{a}");
+    }
+}
+
+#[tokio::test]
+async fn timesheet_month_and_isolation() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &t).await;
+    let staff_token = user_token(&ctx, &t, "nv1", "Staff", vec![&shop]).await;
+    let staff = me_id(&ctx, &staff_token).await;
+    let mgr_token = user_token(&ctx, &t, "ql1", "Manager", vec![&shop]).await;
+    let py = chrono::Datelike::year(&chrono::Utc::now()) - 1;
+    let month = format!("{py}-11");
+
+    let mut shifts = Vec::new();
+    for (day, start, end) in [
+        ("02", "08:00", "12:00"),
+        ("03", "08:00", "12:00"),
+        ("04", "13:00", "17:00"),
+    ] {
+        let (status, body) = new_work_shift(
+            &ctx,
+            &t.owner_token,
+            &shop,
+            json!({ "userId": staff, "workDate": format!("{month}-{day}"), "startTime": start, "endTime": end }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        shifts.push(body);
+    }
+    let att_path = format!("/api/shops/{shop}/attendances");
+    // Ca 2: vào muộn 20 phút, ra đúng giờ → muộn 20, công 220.
+    let starts: chrono::DateTime<chrono::Utc> = shifts[0]["startsAt"].as_str().unwrap().parse().unwrap();
+    let (status, a) = post(
+        &ctx,
+        &mgr_token,
+        &att_path,
+        json!({ "userId": staff, "shiftId": shifts[0]["id"], "checkInAt": iso(starts + chrono::Duration::minutes(20)),
+                "checkOutAt": shifts[0]["endsAt"], "reason": "Bổ sung" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{a}");
+    assert_eq!(
+        (a["lateMinutes"].clone(), a["workedMinutes"].clone()),
+        (json!(20), json!(220))
+    );
+    // Ngoài lịch ngày 5: 2 giờ (thêm tay = đã duyệt).
+    let (status, b) = post(
+        &ctx,
+        &mgr_token,
+        &att_path,
+        json!({ "userId": staff, "checkInAt": format!("{month}-05T02:00:00Z"),
+                "checkOutAt": format!("{month}-05T04:00:00Z"), "reason": "Bổ sung" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    // Ngày 4 nghỉ ốm (Quản lý tạo hộ, duyệt); ngày 10 phép năm.
+    for (kind, day) in [("sick", "04"), ("annual", "10")] {
+        let (status, l) = post(
+            &ctx,
+            &mgr_token,
+            "/api/leave-requests",
+            json!({ "userId": staff, "kind": kind, "startDate": format!("{month}-{day}") }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{l}");
+        let (status, l) = post(
+            &ctx,
+            &mgr_token,
+            &format!("/api/leave-requests/{}/approve", l["id"].as_str().unwrap()),
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{l}");
+    }
+
+    let check_row = |row: &Value| {
+        assert_eq!(row["userId"], json!(staff));
+        assert_eq!(row["workedMinutes"], 340, "{row}");
+        assert_eq!(row["lateMinutes"], 20);
+        assert_eq!(row["lateCount"], 1);
+        assert_eq!(row["attendanceCount"], 2);
+        assert_eq!(row["scheduledShifts"], 3);
+        assert_eq!(row["absentShifts"], 1);
+        assert_eq!(row["leaveShifts"], 1);
+        assert_eq!(row["leave"]["year"], py);
+        assert_eq!(row["leave"]["sickDays"], 1.0);
+        assert_eq!(row["leave"]["annualDays"], 1.0);
+        assert_eq!(row["leave"]["unpaidDays"], 0.0);
+        assert_eq!(row["leave"]["allowance"], 12.0);
+        assert_eq!(row["leave"]["annualUsed"], 1.0);
+        assert_eq!(row["leave"]["annualRemaining"], 11.0);
+    };
+    let sheet_path = format!("/api/shops/{shop}/timesheet?month={month}");
+    let (status, sheet) = get(&ctx, &mgr_token, &sheet_path).await;
+    assert_eq!(status, StatusCode::OK, "{sheet}");
+    assert_eq!(sheet["from"], json!(format!("{month}-01")));
+    assert_eq!(sheet["to"], json!(format!("{month}-30")));
+    let row = sheet["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["userId"] == json!(staff))
+        .unwrap();
+    check_row(row);
+    let (status, _) = get(&ctx, &staff_token, &sheet_path).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = get(&ctx, &mgr_token, &format!("/api/shops/{shop}/timesheet?month=2027-13")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, mine) = get(&ctx, &staff_token, &format!("/api/me/timesheet?month={month}")).await;
+    assert_eq!(status, StatusCode::OK, "{mine}");
+    check_row(&mine["row"]);
+    assert_eq!(mine["attendances"].as_array().unwrap().len(), 2);
+    assert_eq!(mine["absentShifts"].as_array().unwrap().len(), 1);
+    assert_eq!(mine["absentShifts"][0]["shiftId"], shifts[1]["id"]);
+
+    // Cách ly: cửa hàng khác không đọc / sửa gì được (404).
+    let other = new_tenant(&ctx).await;
+    let a_id = a["id"].as_str().unwrap();
+    let (_, leaves) = get(&ctx, &staff_token, "/api/leave-requests").await;
+    let leave_id = leaves[0]["id"].as_str().unwrap().to_owned();
+    let (_, other_leaves) = get(&ctx, &other.owner_token, "/api/leave-requests").await;
+    assert_eq!(other_leaves, json!([]));
+    for (method, path, body) in [
+        (
+            Method::GET,
+            format!("/api/shops/{shop}/attendances?from={month}-01&to={month}-30"),
+            None,
+        ),
+        (
+            Method::POST,
+            att_path.clone(),
+            Some(json!({ "userId": staff, "checkInAt": ago(60), "reason": "x" })),
+        ),
+        (
+            Method::PATCH,
+            format!("/api/attendances/{a_id}"),
+            Some(json!({ "overtimeMinutes": 5, "reason": "x" })),
+        ),
+        (
+            Method::POST,
+            format!("/api/attendances/{a_id}/void"),
+            Some(json!({ "reason": "x" })),
+        ),
+        (Method::GET, sheet_path.clone(), None),
+        (
+            Method::POST,
+            format!("/api/leave-requests/{leave_id}/cancel"),
+            Some(json!({ "note": "x" })),
+        ),
+        (
+            Method::POST,
+            "/api/attendance/check-in".to_owned(),
+            Some(json!({ "shopId": shop })),
+        ),
+        (
+            Method::POST,
+            "/api/leave-requests".to_owned(),
+            Some(json!({ "userId": staff, "kind": "sick", "startDate": "2030-01-01" })),
+        ),
+    ] {
+        let (status, _) = owner_call(&ctx, &other, method.clone(), &path, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
+    let (_, mine) = get(&ctx, &other.owner_token, &format!("/api/me/timesheet?month={month}")).await;
+    assert_eq!(mine["row"]["workedMinutes"], 0);
+    assert_eq!(mine["attendances"], json!([]));
+}

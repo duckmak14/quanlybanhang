@@ -7,8 +7,8 @@ import axios, { endpoints } from 'src/utils/axios';
 import { CONFIG } from 'src/config-global';
 
 import { AuthContext } from './auth-context';
-import { setSession, STORAGE_KEY, isValidToken } from './utils';
 import type { AuthUser, AuthStateType } from '../../types';
+import { setSession, STORAGE_KEY, isValidToken } from './utils';
 
 // ----------------------------------------------------------------------
 // Người dùng cửa hàng: POST /api/auth/login → { accessToken, user }, GET /api/auth/me khi tải lại trang.
@@ -30,6 +30,9 @@ const DEV_USER: AuthUser = {
     expiresAt: null,
     timezone: 'Asia/Ho_Chi_Minh',
     dayStartHour: 4,
+    lateGraceMinutes: 5,
+    earlyCheckinMinutes: 60,
+    defaultLeaveDays: 12,
   },
   shops: [{ id: 'dev', name: 'Quán chính' }],
 };
