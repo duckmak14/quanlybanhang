@@ -1,8 +1,10 @@
+mod attendance;
 mod audit_log;
 mod auth;
 mod employees;
 mod ingredients;
 mod kitchen;
+mod leave;
 mod menu;
 mod orders;
 mod payments;
@@ -14,6 +16,7 @@ mod stock;
 mod stock_docs;
 mod tables;
 mod tenant;
+mod timesheets;
 mod users;
 mod work_shifts;
 
@@ -139,6 +142,23 @@ fn api() -> Router<AppState> {
             "/work-shifts/{id}",
             patch(work_shifts::update_shift).delete(work_shifts::delete_shift),
         )
+        // Nhân sự: chấm công, quản lý công, đơn nghỉ, bảng công (T2).
+        .route("/attendance/me", get(attendance::me))
+        .route("/attendance/check-in", post(attendance::check_in))
+        .route("/attendance/check-out", post(attendance::check_out))
+        .route(
+            "/shops/{id}/attendances",
+            get(attendance::list).post(attendance::create),
+        )
+        .route("/attendances/{id}", patch(attendance::update))
+        .route("/attendances/{id}/void", post(attendance::void))
+        .route("/leave-requests", get(leave::list).post(leave::create))
+        .route("/leave-requests/{id}/approve", post(leave::approve))
+        .route("/leave-requests/{id}/reject", post(leave::reject))
+        .route("/leave-requests/{id}/withdraw", post(leave::withdraw))
+        .route("/leave-requests/{id}/cancel", post(leave::cancel))
+        .route("/shops/{id}/timesheet", get(timesheets::shop))
+        .route("/me/timesheet", get(timesheets::me))
         .route("/audit-log", get(audit_log::list))
         // Nền tảng.
         .route("/platform/auth/login", post(platform::login))

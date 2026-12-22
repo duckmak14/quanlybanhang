@@ -9,7 +9,8 @@
 //! qua nửa đêm, ca tính vào ngày bắt đầu (`work_date`).
 //! Không chồng giờ cùng người kể cả khác quán (Q17): khoá dòng `users` của người được xếp (`FOR UPDATE`) rồi mới kiểm
 //! và ghi (Q30), nên hai request song song cho cùng người chạy lần lượt.
-//! Ca đã có lượt chấm công (kể cả đã huỷ) không xoá được và không đổi người / ngày, chỉ sửa giờ (Q31).
+//! Ca đã có lượt chấm công (kể cả đã huỷ) không xoá được và không đổi người / ngày, chỉ sửa giờ (Q31); sửa giờ thì
+//! tính lại phút muộn / sớm / công của các lượt gắn ca (`attendance::recompute_for_shift`).
 use crate::audit::{self, Entry};
 use crate::auth::{CurrentUser, OWNER};
 use crate::db::{self, Tx};
@@ -618,6 +619,10 @@ pub async fn update_shift(
     .bind(&plan.name)
     .execute(&mut *tx)
     .await?;
+    if before.has_attendance {
+        // Giờ ca đổi → phút muộn / sớm / công của lượt chấm gắn ca đổi theo.
+        crate::routes::attendance::recompute_for_shift(&mut tx, id).await?;
+    }
     let shift = fetch_shift(&mut tx, id).await?;
     let entry = Entry::user(&current, "shift.update", "shift", id, shift_label(&shift)).changes(audit::diff(
         Some(&audit::json_of(&before)),

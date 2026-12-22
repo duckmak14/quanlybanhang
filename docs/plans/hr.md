@@ -165,3 +165,75 @@ T1 → (T2 ∥ T3) → T4. Chỉ T1 tạo migration.
   `ShopInput.allowedIps?`.
 - Test tích hợp mới: `hr_tables_are_isolated`, `employee_profiles_hide_sensitive_fields`,
   `work_shifts_templates_overlap_and_copy_week`; helper `me_id`, `seed_attendance`, `new_work_shift`.
+
+## 10. Chi tiết T2 đã làm (quyết định tự đưa ra, cho T4 dựa vào)
+Không thêm migration. File: `src/timesheet.rs` (hàm thuần + unit test), `src/routes/attendance.rs`, `leave.rs`,
+`timesheets.rs`; `work_shifts::update_shift` gọi `attendance::recompute_for_shift` khi ca `hasAttendance`.
+- **Tính công** (`timesheet::compute`): phút làm tròn xuống. Muộn / sớm: trong du di = 0, **vượt du di tính đủ số phút**
+  (theo chú thích mục 3, không trừ du di). Lượt có ca: `worked = max(0, min(ra, cuối ca) − max(vào, đầu ca) − nghỉ) +
+  overtime` (chưa chấm ra: chỉ có muộn, công 0). Ngoài lịch: chỉ khi đã duyệt và đã chấm ra, `ra − vào`, không muộn / sớm,
+  không làm thêm. Khớp ca khi vào: ca của người đó **ở quán đó**, không nghỉ có đơn, chưa có lượt hợp lệ,
+  `đầu ca − earlyCheckinMinutes ≤ now < cuối ca`, chọn ca có giờ bắt đầu gần `now` nhất.
+- **Chấm công của tôi**: `GET /api/attendance/me` → `MyAttendance {serverTime, open: Attendance|null, shifts: MyShift[]}`
+  (ca kết thúc trong 12 giờ qua / bắt đầu trong 36 giờ tới, mọi quán, có `attendanceId`). `POST /check-in {shopId}`
+  (quyền `ShopAccess::Work`) → `Attendance`; đang có lượt mở → 409 (song song: chỉ mục duy nhất → 409).
+  `POST /check-out` → `Attendance`; chưa vào → 409, lượt > 16 giờ → 409. IP lưu dạng chuẩn (`::ffff:a.b.c.d` → v4);
+  `offSite` = IP vào **hoặc** ra nằm ngoài `allowedIps` (danh sách rỗng = không kiểm; IP không đọc được = ngoài quán).
+  Chấm vào / ra không ghi nhật ký.
+- **`Attendance`** (JSON): `id, shopId, shopName, userId, userName, shiftId, shiftName, shiftStartsAt, shiftEndsAt,
+  workDate, checkInAt, checkOutAt, checkInIp, checkOutIp, offSite, unscheduled, approvedBy, approvedByName, approvedAt,
+  overtimeMinutes, lateMinutes, earlyMinutes, workedMinutes, voidedBy, voidedAt, voidReason, edited, createdBy,
+  missingCheckOut, checkOutLocked`. `workDate` = ngày bắt đầu ca, hoặc ngày địa phương chấm vào nếu ngoài lịch.
+  `missingCheckOut` (Q11) = còn mở và (quá 16 giờ **hoặc** hôm nay đã qua ngày địa phương của cuối ca / giờ vào — ca qua
+  đêm không bị cờ sớm). `checkOutLocked` = còn mở > 16 giờ. Cờ "muộn" = `lateMinutes > 0`; "chờ duyệt" = `unscheduled &&
+  !approvedAt && !voidedAt`.
+- **Quản lý công** (`ShopAccess::Manage`; lượt quán khác / không được gán → 404):
+  - `GET /api/shops/{id}/attendances?from&to[&userId]` theo `workDate`, ≤ 62 ngày, kể cả lượt đã huỷ, mới nhất trước.
+  - `POST /api/shops/{id}/attendances {userId, shiftId?, checkInAt, checkOutAt?, reason}` (giờ ISO 8601): người phải
+    được gán quán (Chủ quán: mọi quán); `shiftId` phải là ca của người đó ở quán đó; không có ca = ngoài lịch **được
+    duyệt luôn** (người thêm duyệt); `edited = true`, `createdBy` = người thêm. Ca đã có lượt / người đang có lượt mở → 409.
+  - `PATCH /api/attendances/{id} {checkInAt?, checkOutAt?, approved?, overtimeMinutes?, reason}`: không xoá được giờ ra;
+    `approved` chỉ lượt ngoài lịch, `overtimeMinutes` (0–1440) chỉ lượt có ca (sai → 400); không trường nào → 400.
+  - `POST /api/attendances/{id}/void {reason}`; lượt đã huỷ không sửa / huỷ lại (409).
+  - Chung: `reason` bắt buộc ≤ 200; giờ không ở tương lai, ra sau vào, ≤ 24 giờ (400). **Quản lý thao tác lượt của chính
+    mình → 403** (Chủ quán thì được, kể cả của mình). Nhật ký `attendance.create|edit|approve|void` (`targetType =
+    attendance`, nhãn "Tên · ngày công"), `changes` cũ → mới + `reason`; `approve` khi lần sửa chỉ bật duyệt (không đổi giờ).
+- **Đơn nghỉ** — `LeaveRequest` (JSON): `id, userId, userName, userRole, kind, startDate, endDate, half, days, annualDays,
+  unpaidDays, reason, status, decidedBy, decidedByName, decidedAt, decisionNote, createdBy, createdByName, createdAt,
+  canDecide`.
+  - Người duyệt (`canDecide`): Chủ quán mọi đơn (kể cả của mình); Quản lý đơn của **Nhân viên** có chung quán. Đơn Quản
+    lý → Chủ quán. `GET /api/leave-requests?status&userId&from&to` = đơn của mình + đơn duyệt được (≤ 500, mới nhất
+    trước); không được xem → 404.
+  - `POST /api/leave-requests {userId?, kind, startDate, endDate?, half?, reason?}`: `days` = số ngày lịch (kể cả cuối
+    tuần) hoặc 0,5; ≤ 31 ngày, **không vắt qua hai năm** (400), trùng đơn chờ / đã duyệt của cùng người → 409 (nửa ngày
+    khác buổi cùng ngày thì được). Ngày đã qua (theo múi giờ cửa hàng) chỉ khi tạo hộ; tạo hộ cần `canDecide` với người
+    đó (Nhân viên → 403, Quản lý không duyệt được → 404). Đơn tạo hộ vẫn `pending`.
+  - Phép năm tách lúc tạo (xem trước) và **tính lại lúc duyệt**: còn lại = phép của năm (`start_date`) − `annual_days` đã
+    duyệt; phần vượt thành `unpaidDays`. Khoá dòng `users` khi tạo / duyệt.
+  - `approve {note?}` / `reject {note?}`: `canDecide`, đơn `pending` (khác → 409). Duyệt đánh dấu ca của người đó (mọi quán)
+    trong khoảng ngày, nửa ngày theo buổi (giờ bắt đầu < 12:00 = sáng), **bỏ qua ca đã có lượt chấm hợp lệ** hoặc đã gắn
+    đơn khác. Ca xếp **sau** khi duyệt không tự đánh dấu nhưng vẫn không bị tính vắng (vắng kiểm cả đơn đã duyệt phủ ca).
+  - `withdraw`: người nghỉ hoặc người tạo hộ, đơn `pending`. `cancel {note}` (bắt buộc): đơn `approved`, Chủ quán hoặc
+    người đã duyệt; gỡ đánh dấu mọi ca của đơn. Nhật ký `leave.approve` (+ `markedShifts`), `leave.reject`,
+    `leave.cancel` (+ `freedShifts`), `targetType = leave_request`. Tạo / rút không ghi nhật ký.
+- **Bảng công** `?month=YYYY-MM` (sai → 400). `TimesheetRow {userId, userName, role, workedMinutes, lateMinutes,
+  lateCount, earlyMinutes, earlyCount, attendanceCount, unapprovedCount, openCount, scheduledShifts, absentShifts,
+  leaveShifts, leave: {year, allowance, annualUsed, annualRemaining, annualDays, unpaidDays, sickDays}}`. Lượt: chỉ lượt
+  chưa huỷ, theo `workDate`. Vắng (Q22) = ca đã kết thúc, không lượt hợp lệ, không nghỉ có đơn (đánh dấu hoặc đơn đã duyệt
+  phủ ngày / buổi). Nghỉ trong tháng: phần phép năm tính vào **các ngày đầu** của đơn; `annualUsed` = cả năm.
+  - `GET /api/shops/{id}/timesheet` (Manage) → `ShopTimesheet {shopId, month, from, to, rows}`: người được gán quán +
+    người có ca / lượt ở quán trong tháng; công / ca chỉ tính quán này, **nghỉ tính mọi quán**.
+  - `GET /api/me/timesheet` → `MyTimesheet {month, from, to, row, attendances (kể cả đã huỷ), absentShifts: [{shiftId,
+    shopId, shopName, workDate, startsAt, endsAt, name}]}`, mọi quán.
+- **Frontend cho T4** (chưa có màn hình): kiểu `Attendance`, `MyShift`, `MyAttendance`, `LeaveKind`, `LeaveHalf`,
+  `LeaveStatus` (+ `LEAVE_KIND_LABELS`, `LEAVE_HALF_LABELS`, `LEAVE_STATUS_LABELS`), `LeaveRequest`, `LeaveSummary`,
+  `TimesheetRow`, `ShopTimesheet`, `AbsentShift`, `MyTimesheet`. `endpoints.attendance.{me, checkIn, checkOut}`,
+  `endpoints.attendances.{list, details, void}`, `endpoints.leaveRequests.{list, action}`, `endpoints.timesheets.{shop, me}`.
+  Hook / hàm: `useMyAttendance`, `checkIn`, `checkOut`, `useShopAttendances(shopId, {from, to, userId?} | null)`,
+  `createAttendance`, `updateAttendance`, `voidAttendance`, `useLeaveRequests(filter)`, `createLeaveRequest`,
+  `decideLeaveRequest(id, action, note?)`, `useShopTimesheet(shopId, month)`, `useMyTimesheet(month)`. Nhãn nhật ký
+  `attendance.*`, `leave.*` chưa thêm ở `sections/audit/labels.ts` (T4).
+- Test tích hợp mới: `attendance_check_in_out_and_manage` (khớp ca, 409 vào lại, hai check-in song song, ngoài quán, Q12,
+  duyệt ngoài lịch, làm thêm, thêm tay, huỷ, nhật ký, sửa giờ ca tính lại), `leave_requests_flow` (tách vượt phép, đánh
+  dấu / gỡ ca, quyền duyệt, Q27, rút, từ chối), `timesheet_month_and_isolation` (số liệu tháng, vắng, nghỉ, cách ly các
+  API mới). Helper `seed_shift_now`, `post`, `patch`, `get`, `iso`, `ago`, `audit_count`.

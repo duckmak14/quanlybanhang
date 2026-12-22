@@ -207,4 +207,28 @@ export const endpoints = {
     resetUserPassword: (tenantId: string, userId: string) =>
       `/api/platform/tenants/${tenantId}/users/${userId}/reset-password`,
   },
+  /** Chấm công của tôi (giờ lấy từ server). */
+  attendance: {
+    me: '/api/attendance/me',
+    checkIn: '/api/attendance/check-in',
+    checkOut: '/api/attendance/check-out',
+  },
+  /** Quản lý công (Quản lý quán / Chủ quán). */
+  attendances: {
+    /** Lượt chấm của quán (`?from=&to=&userId=`) / thêm tay. */
+    list: (shopId: string) => `/api/shops/${shopId}/attendances`,
+    details: (id: string) => `/api/attendances/${id}`,
+    void: (id: string) => `/api/attendances/${id}/void`,
+  },
+  leaveRequests: {
+    /** Đơn của tôi + đơn tôi duyệt được (`?status=&userId=&from=&to=`) / tạo đơn. */
+    list: '/api/leave-requests',
+    action: (id: string, action: 'approve' | 'reject' | 'withdraw' | 'cancel') =>
+      `/api/leave-requests/${id}/${action}`,
+  },
+  timesheets: {
+    /** `?month=yyyy-mm`. */
+    shop: (shopId: string) => `/api/shops/${shopId}/timesheet`,
+    me: '/api/me/timesheet',
+  },
 };
