@@ -92,8 +92,15 @@ export function rangeError(range: DateRange): string | null {
 // ----------------------------------------------------------------------
 // Lọc trên URL: `?tab=&from=&to=&shop=` (`shop=all` = mọi quán). Bỏ trống / sai → mặc định.
 
-export type ReportTab = 'summary' | 'timeline' | 'channels' | 'payments' | 'items' | 'losses';
-// T4 thêm 'food-cost' | 'stock' vào đây và vào `REPORT_TABS`.
+export type ReportTab =
+  | 'summary'
+  | 'timeline'
+  | 'channels'
+  | 'payments'
+  | 'items'
+  | 'losses'
+  | 'food-cost'
+  | 'stock';
 
 export const REPORT_TABS: { value: ReportTab; label: string }[] = [
   { value: 'summary', label: 'Tổng quan' },
@@ -102,6 +109,8 @@ export const REPORT_TABS: { value: ReportTab; label: string }[] = [
   { value: 'payments', label: 'Thanh toán' },
   { value: 'items', label: 'Món bán chạy' },
   { value: 'losses', label: 'Chống thất thoát' },
+  { value: 'food-cost', label: 'Food cost' },
+  { value: 'stock', label: 'Kho' },
 ];
 
 /** Giá trị `shop` nghĩa là gộp mọi quán (chỉ Chủ quán). */

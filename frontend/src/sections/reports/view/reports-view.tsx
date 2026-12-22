@@ -24,6 +24,7 @@ import CustomBreadcrumbs from 'src/components/custom-breadcrumbs';
 import { businessToday } from 'src/sections/checkout/utils';
 
 import { LossesTab } from './losses-tab';
+import { StockTab, FoodCostTab } from './cost-tabs';
 import {
   ItemsTab,
   SummaryTab,
@@ -58,7 +59,8 @@ const TAB_VIEWS: Record<ReportTab, (props: TabProps) => React.ReactNode> = {
   payments: PaymentsTab,
   items: ItemsTab,
   losses: LossesTab,
-  // T4: 'food-cost', 'stock'.
+  'food-cost': FoodCostTab,
+  stock: StockTab,
 };
 
 /**

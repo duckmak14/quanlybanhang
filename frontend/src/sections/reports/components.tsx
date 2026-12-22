@@ -33,7 +33,18 @@ export type ReportColumn<T> = {
   align?: 'left' | 'right';
   /** Chỉ xuất CSV, không hiện trên bảng. */
   csvOnly?: boolean;
+  /** Cột đầu ghim bên trái khi bảng rộng cuộn ngang (máy tính bảng). */
+  sticky?: boolean;
 };
+
+/** Ô ghim trái: nền đặc để cột khác cuộn qua bên dưới. */
+const stickySx = {
+  position: 'sticky',
+  left: 0,
+  zIndex: 1,
+  bgcolor: 'background.paper',
+  boxShadow: (t: { palette: { divider: string } }) => `inset -1px 0 0 ${t.palette.divider}`,
+} as const;
 
 /** Thông tin chung để đặt tên file CSV. */
 export type CsvContext = { range: DateRange; shopLabel: string };
@@ -207,7 +218,11 @@ export function ReportTable<T>({
         <TableHead>
           <TableRow>
             {visible.map((c) => (
-              <TableCell key={c.label} align={c.align} sx={{ whiteSpace: 'nowrap' }}>
+              <TableCell
+                key={c.label}
+                align={c.align}
+                sx={{ whiteSpace: 'nowrap', ...(c.sticky && { ...stickySx, zIndex: 3 }) }}
+              >
                 {c.label}
               </TableCell>
             ))}
@@ -220,7 +235,11 @@ export function ReportTable<T>({
                 <TableCell
                   key={c.label}
                   align={c.align}
-                  sx={{ whiteSpace: c.align === 'right' ? 'nowrap' : 'normal', py: 1 }}
+                  sx={{
+                    whiteSpace: c.align === 'right' ? 'nowrap' : 'normal',
+                    py: 1,
+                    ...(c.sticky && stickySx),
+                  }}
                 >
                   {c.render ? c.render(row) : c.value(row)}
                 </TableCell>
@@ -240,6 +259,7 @@ export function ReportTable<T>({
                     color: 'text.primary',
                     whiteSpace: 'nowrap',
                     fontSize: 14,
+                    ...(visible[i]?.sticky && stickySx),
                   }}
                 >
                   {cell}

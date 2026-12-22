@@ -203,3 +203,31 @@ Frontend: `endpoints.reports.*`, hook `useReportSummary / Timeline / Channels / 
   834.200; `shopId=` rỗng → 400; > 366 ngày → 400; Quản lý quán khác → 404; Nhân viên → 403; giao diện 6 tab ở khổ
   máy tính, máy tính bảng (768), điện thoại (375), không lỗi console; CSV có BOM.
 - Không phát hiện lỗi API cần sửa.
+
+## 11. Chi tiết T4 đã làm (frontend tab Food cost + Kho, không đổi backend)
+- **Mã**: `sections/reports/cost-utils.ts` (hàm thuần, test `__tests__/cost-utils.test.ts`), `view/cost-tabs.tsx`
+  (`FoodCostTab`, `StockTab`); thêm `'food-cost' | 'stock'` vào `ReportTab` / `REPORT_TABS` và `TAB_VIEWS`. Không đổi
+  route, không dependency. `ReportColumn` thêm `sticky` (cột đầu ghim trái khi bảng cuộn ngang trên máy tính bảng).
+- **Food cost**: chú thích công thức ngay đầu tab (theo công thức / thực tế / food cost %); cảnh báo khi có doanh thu
+  chưa có giá vốn (số món, số tiền, "không tính vào food cost %"). Thẻ: doanh thu (+ phần có giá vốn), giá vốn công
+  thức, giá vốn thực tế (kèm %), food cost % công thức → thực tế, lãi gộp (công thức + thực tế), thực tế − công thức
+  (= huỷ + kiểm kê, có dấu). Biểu đồ: top 10 món doanh thu vs giá vốn; cột ngang công thức → huỷ → kiểm kê → thực tế.
+  Bảng theo món: nhãn **"Chưa có giá vốn"** (đỏ, `missingCostQuantity ≥ quantity`, giá vốn / % hiện "—") hoặc
+  **"Thiếu giá vốn a/b phần"** (vàng); dòng tổng lấy từ `summary`. CSV thêm cột `#`, số lượng chưa có giá vốn, ghi chú;
+  tỷ lệ xuất dạng số phần trăm (`11.31`).
+- **Kho**: thẻ giá trị tồn đầu, nhập + chuyển đến, xuất bán, huỷ + kiểm kê, chuyển đi + huỷ phiếu, tồn cuối (từ
+  `totalValue`); biểu đồ cột giá trị từng cột (vào xanh, ra đỏ, tồn xanh dương). Bảng: mỗi ô hai dòng — số lượng theo
+  đơn vị gốc (đổi kg / l như màn Kho) và giá trị đồng; biến động có dấu `+` / `−` và màu, 0 hiện "—"; tồn cuối âm đỏ.
+  Lọc: tìm tên không dấu, quán (khi "Mọi quán"), "Chỉ tồn cuối âm"; dòng tổng chỉ cộng **giá trị** của dòng đang hiện
+  (số lượng khác đơn vị nên không cộng), ghi "(đang lọc)". CSV xuất đúng dòng đang lọc, mỗi cột tách `(SL)` / `(đ)`.
+  Thêm hai bảng nhỏ (có CSV): huỷ theo lý do, chênh lệch kiểm kê. Nếu dòng nào `tồn cuối ≠ tồn đầu + Σ cột` → cảnh báo đỏ.
+- **Chạy thử backend thật** (`qlbh_test_reports`, cửa hàng **`t4bc4226`**, owner + manager quán 1, 2 quán): nhập 4
+  nguyên liệu; bán trà sữa M + trân châu (có công thức), trà sữa L + bánh flan (chưa công thức), bạc xỉu (công thức
+  3 nguyên liệu), một hoá đơn huỷ; phiếu huỷ (đổ, hỏng) + phiếu huỷ bị huỷ; kiểm thiếu / thừa; chuyển sữa sang quán 2;
+  quán 2 bán khi chưa có ly → tồn âm. Khớp tay: quán 1 doanh thu 173.000, có giá vốn 121.636, công thức 21.600
+  (trà sữa 8.200 = 6.000 + 1.000 + 1.200; bạc xỉu 13.400 = 10.000 + 2.400 + 1.000), huỷ 11.500, kiểm 1.300, thực tế
+  34.400, 17,76 % → 28,28 %. Tồn cuối tab Kho = tồn ở màn Kho (`/shops/{id}/stock`) cho cả 6 dòng (kể cả `−1 cái`).
+  Quản lý: quán được gán 200, quán khác 404. Giao diện ở 1200, 768, 390 px, không lỗi console; CSV đúng cột / dòng lọc.
+- **Ghi nhận (không sửa)**: dòng bán "đã có giá vốn" = giá vốn ≠ 0 (mục 9), nên món có công thức nhưng **một** nguyên
+  liệu chưa có giá ở quán đó (ví dụ ly nhựa chưa nhập ở quán 2) vẫn tính là có giá vốn, chỉ thiếu phần nguyên liệu đó
+  → food cost % thấp hơn thực. Muốn gắn cờ thì backend cần biết "thiếu giá một phần" — để việc sau nếu cần.
