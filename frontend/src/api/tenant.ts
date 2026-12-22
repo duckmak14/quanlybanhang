@@ -10,6 +10,8 @@ import type {
   Order,
   Tenant,
   Gender,
+  PayKind,
+  PayRate,
   Recipes,
   Station,
   Employee,
@@ -52,11 +54,15 @@ import type {
   MyAttendance,
   ReportFilter,
   ReportLosses,
+  PayMonthList,
   ShiftTemplate,
   StockMovement,
   ShopTimesheet,
   ReportSummary,
   ReportGroupBy,
+  AllowanceType,
+  PayAdjustment,
+  SalaryAdvance,
   EmployeeDetail,
   LeaveAllowance,
   CopyWeekResult,
@@ -64,10 +70,12 @@ import type {
   StockDocStatus,
   FoodCostReport,
   ReportTimeline,
+  AllowanceBasis,
   DeliveryChannel,
   ReportChannelRow,
   ReportPaymentRow,
   ReportGranularity,
+  EmployeeAllowance,
   WithTemporaryPassword,
 } from 'src/types/api';
 
@@ -175,6 +183,10 @@ export type TenantSettingsInput = {
   lateGraceMinutes: number;
   earlyCheckinMinutes: number;
   defaultLeaveDays: number;
+  standardWorkdays: number;
+  overtimeMultiplier: number;
+  latePenaltyAmount: number;
+  absencePenaltyAmount: number;
 };
 
 /** Đổi cài đặt cửa hàng (trường thiếu: giữ nguyên); trả cửa hàng sau khi sửa. */
@@ -1100,4 +1112,124 @@ export function useStockReport(filter: ReportFilter | null) {
     fetcher
   );
   return { report: data, isLoading, error, mutate };
+}
+
+// ----------------------------------------------------------------------
+// Lương: dữ liệu đầu vào (chỉ Chủ quán; tham số `null` thì không gọi, tránh 403). Dữ liệu thuộc tháng đã chốt → 409.
+
+/** Lịch sử mức lương của một người, mới nhất trước. */
+export function usePayRates(userId: string | null) {
+  const { data, error, isLoading, mutate } = useSWR<PayRate[]>(
+    userId ? endpoints.pay.rates(userId) : null,
+    fetcher
+  );
+  return { payRates: data ?? [], error, isLoading, mutate };
+}
+
+export type PayRateInput = { kind: PayKind; amount: number; effectiveFrom: string; note?: string };
+
+/** Đã có mức cùng ngày → 409. */
+export async function createPayRate(userId: string, input: PayRateInput) {
+  const res = await axios.post<PayRate>(endpoints.pay.rates(userId), input);
+  return res.data;
+}
+
+export async function deletePayRate(id: string) {
+  await axios.delete(endpoints.pay.rate(id));
+}
+
+/** Danh mục phụ cấp, kể cả loại đã ngừng dùng. */
+export function useAllowanceTypes(enabled: boolean) {
+  const { data, error, isLoading, mutate } = useSWR<AllowanceType[]>(
+    enabled ? endpoints.pay.allowanceTypes : null,
+    fetcher
+  );
+  return { allowanceTypes: data ?? [], error, isLoading, mutate };
+}
+
+export type AllowanceTypeInput = {
+  name: string;
+  basis: AllowanceBasis;
+  active?: boolean;
+  /** Thiếu khi tạo: xếp cuối. */
+  sortOrder?: number;
+};
+
+export async function createAllowanceType(input: AllowanceTypeInput) {
+  const res = await axios.post<AllowanceType>(endpoints.pay.allowanceTypes, input);
+  return res.data;
+}
+
+/** Trường thiếu: giữ nguyên. Đổi `basis` khi đã gán cho nhân viên → 409. */
+export async function updateAllowanceType(id: string, input: Partial<AllowanceTypeInput>) {
+  const res = await axios.patch<AllowanceType>(endpoints.pay.allowanceType(id), input);
+  return res.data;
+}
+
+/** Phụ cấp của một người (cả lịch sử): theo loại, trong mỗi loại mới nhất trước. */
+export function useEmployeeAllowances(userId: string | null) {
+  const { data, error, isLoading, mutate } = useSWR<EmployeeAllowance[]>(
+    userId ? endpoints.pay.allowances(userId) : null,
+    fetcher
+  );
+  return { allowances: data ?? [], error, isLoading, mutate };
+}
+
+/** Gán / đổi mức / dừng (`amount = 0`) từ `effectiveFrom`; đã có dòng cùng loại cùng ngày → 409. */
+export async function createEmployeeAllowance(
+  userId: string,
+  input: { allowanceTypeId: string; amount: number; effectiveFrom: string }
+) {
+  const res = await axios.post<EmployeeAllowance>(endpoints.pay.allowances(userId), input);
+  return res.data;
+}
+
+/** Thưởng / phạt tay của tháng (`yyyy-mm`), kể cả khoản đã huỷ. */
+export function usePayAdjustments(month: string | null, userId?: string) {
+  const { data, error, isLoading, mutate } = useSWR<PayMonthList<PayAdjustment>>(
+    month ? withQuery(endpoints.pay.adjustments, { month, userId }) : null,
+    fetcher
+  );
+  return { adjustments: data?.items ?? [], locked: data?.locked ?? false, error, isLoading, mutate };
+}
+
+/** `amount` dương = thưởng, âm = phạt / khấu trừ. */
+export async function createPayAdjustment(input: {
+  userId: string;
+  month: string;
+  amount: number;
+  reason: string;
+}) {
+  const res = await axios.post<PayAdjustment>(endpoints.pay.adjustments, input);
+  return res.data;
+}
+
+export async function voidPayAdjustment(id: string, reason: string) {
+  const res = await axios.post<PayAdjustment>(endpoints.pay.voidAdjustment(id), { reason });
+  return res.data;
+}
+
+/** Ứng lương của tháng (`yyyy-mm`), kể cả khoản đã huỷ. */
+export function useSalaryAdvances(month: string | null, userId?: string) {
+  const { data, error, isLoading, mutate } = useSWR<PayMonthList<SalaryAdvance>>(
+    month ? withQuery(endpoints.pay.advances, { month, userId }) : null,
+    fetcher
+  );
+  return { advances: data?.items ?? [], locked: data?.locked ?? false, error, isLoading, mutate };
+}
+
+/** `advancedOn`: ngày kinh doanh, không ở tương lai. */
+export async function createSalaryAdvance(input: {
+  userId: string;
+  advancedOn: string;
+  amount: number;
+  note?: string;
+}) {
+  const res = await axios.post<SalaryAdvance>(endpoints.pay.advances, input);
+  return res.data;
+}
+
+export async function voidSalaryAdvance(id: string, reason: string) {
+  const res = await axios.post<SalaryAdvance>(endpoints.pay.voidAdvance(id), { reason });
+  return res.data;
 }

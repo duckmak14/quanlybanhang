@@ -246,4 +246,20 @@ export const endpoints = {
     /** Kho nhập – xuất – tồn. */
     stock: '/api/reports/stock',
   },
+  /** Lương: dữ liệu đầu vào (chỉ Chủ quán). Dữ liệu thuộc tháng đã chốt → 409 `payroll_locked`. */
+  pay: {
+    /** Lịch sử mức lương / thêm mức. */
+    rates: (userId: string) => `/api/employees/${userId}/pay-rates`,
+    rate: (id: string) => `/api/pay-rates/${id}`,
+    allowanceTypes: '/api/allowance-types',
+    allowanceType: (id: string) => `/api/allowance-types/${id}`,
+    /** Phụ cấp của người (cả lịch sử) / gán, đổi, dừng. */
+    allowances: (userId: string) => `/api/employees/${userId}/allowances`,
+    /** Thưởng / phạt tay (`?month=yyyy-mm&userId=`). */
+    adjustments: '/api/pay-adjustments',
+    voidAdjustment: (id: string) => `/api/pay-adjustments/${id}/void`,
+    /** Ứng lương (`?month=yyyy-mm&userId=`). */
+    advances: '/api/salary-advances',
+    voidAdvance: (id: string) => `/api/salary-advances/${id}/void`,
+  },
 };

@@ -7,8 +7,14 @@ export type Page<T> = { items: T[]; total: number };
 /**
  * `code` trong JSON lỗi của backend (`{ status, message, code? }`); giao diện luôn hiện `message`.
  * `too_many_attempts`: sai mật khẩu quá nhiều lần (HTTP 429, header `Retry-After` tính bằng giây).
+ * `payroll_locked` (409): dữ liệu thuộc tháng đã chốt lương. `reason_required` (400): thiếu lý do.
  */
-export type ApiErrorCode = 'must_change_password' | 'tenant_inactive' | 'too_many_attempts';
+export type ApiErrorCode =
+  | 'must_change_password'
+  | 'tenant_inactive'
+  | 'too_many_attempts'
+  | 'payroll_locked'
+  | 'reason_required';
 
 export type ApiError = { status: number; message: string; code?: ApiErrorCode };
 
@@ -44,6 +50,14 @@ export type Tenant = {
   earlyCheckinMinutes: number;
   /** Phép năm mặc định (ngày, bước 0,5). */
   defaultLeaveDays: number;
+  /** Cài đặt lương: `null` khi người xem không phải Chủ quán. Công chuẩn / tháng (1–31). */
+  standardWorkdays: number | null;
+  /** Hệ số làm thêm (1–5, tối đa 2 chữ số thập phân). */
+  overtimeMultiplier: number | null;
+  /** Phạt mỗi lần muộn / về sớm (đồng); 0 = tắt. */
+  latePenaltyAmount: number | null;
+  /** Phạt mỗi ca vắng không phép (đồng); 0 = tắt. */
+  absencePenaltyAmount: number | null;
 };
 
 export type ShopRef = { id: string; name: string };
@@ -1282,4 +1296,93 @@ export type StockReport = {
     quantity: number;
     value: number;
   }[];
+};
+
+// ----------------------------------------------------------------------
+// Lương: dữ liệu đầu vào (chỉ Chủ quán). Ngày `yyyy-mm-dd`, tháng `yyyy-mm`, tiền là đồng.
+
+export type PayKind = 'hourly' | 'monthly';
+
+export const PAY_KIND_LABELS: Record<PayKind, string> = {
+  hourly: 'Theo giờ',
+  monthly: 'Cố định tháng',
+};
+
+/** Một mức trong lịch sử lương; mức của một ngày = dòng có `effectiveFrom` lớn nhất không quá ngày đó. */
+export type PayRate = {
+  id: string;
+  userId: string;
+  kind: PayKind;
+  /** đ / giờ hoặc đ / tháng. */
+  amount: number;
+  effectiveFrom: string;
+  note: string | null;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+};
+
+export type AllowanceBasis = 'monthly' | 'per_workday';
+
+export const ALLOWANCE_BASIS_LABELS: Record<AllowanceBasis, string> = {
+  monthly: 'Cố định tháng',
+  per_workday: 'Theo ngày đi làm',
+};
+
+export type AllowanceType = {
+  id: string;
+  name: string;
+  basis: AllowanceBasis;
+  active: boolean;
+  sortOrder: number;
+};
+
+export type EmployeeAllowance = {
+  id: string;
+  userId: string;
+  allowanceTypeId: string;
+  typeName: string;
+  basis: AllowanceBasis;
+  /** `false`: loại đã ngừng dùng, chỉ còn cho dừng (0 đ). */
+  typeActive: boolean;
+  /** 0 = dừng từ `effectiveFrom`. */
+  amount: number;
+  effectiveFrom: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+};
+
+/** Danh sách theo tháng; `locked`: tháng đã chốt lương, chỉ xem. */
+export type PayMonthList<T> = { month: string; locked: boolean; items: T[] };
+
+/** Khoản đã huỷ vẫn có trong danh sách với `voidedAt` khác `null`. */
+type Voidable = {
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+  voidedBy: string | null;
+  voidedByName: string | null;
+  voidedAt: string | null;
+  voidReason: string | null;
+};
+
+export type PayAdjustment = Voidable & {
+  id: string;
+  userId: string;
+  userName: string;
+  month: string;
+  /** Dương: thưởng; âm: phạt / khấu trừ. */
+  amount: number;
+  reason: string;
+};
+
+export type SalaryAdvance = Voidable & {
+  id: string;
+  userId: string;
+  userName: string;
+  /** Ngày kinh doanh. */
+  advancedOn: string;
+  amount: number;
+  note: string | null;
 };

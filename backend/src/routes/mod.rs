@@ -7,7 +7,9 @@ mod kitchen;
 mod leave;
 mod menu;
 mod orders;
+mod pay_inputs;
 mod payments;
+mod payroll_lock;
 mod platform;
 mod recipes;
 mod reports;
@@ -26,7 +28,7 @@ use crate::error::AppError;
 use crate::state::AppState;
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::Uri;
-use axum::routing::{get, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
 use std::path::Path;
 use tower::util::{MapRequest, MapRequestLayer};
@@ -161,6 +163,31 @@ fn api() -> Router<AppState> {
         .route("/leave-requests/{id}/cancel", post(leave::cancel))
         .route("/shops/{id}/timesheet", get(timesheets::shop))
         .route("/me/timesheet", get(timesheets::me))
+        // Lương: dữ liệu đầu vào (docs/plans/payroll.md, T1), chỉ Chủ quán.
+        .route(
+            "/employees/{id}/pay-rates",
+            get(pay_inputs::list_rates).post(pay_inputs::create_rate),
+        )
+        .route("/pay-rates/{id}", delete(pay_inputs::delete_rate))
+        .route(
+            "/allowance-types",
+            get(pay_inputs::list_types).post(pay_inputs::create_type),
+        )
+        .route("/allowance-types/{id}", patch(pay_inputs::update_type))
+        .route(
+            "/employees/{id}/allowances",
+            get(pay_inputs::list_allowances).post(pay_inputs::create_allowance),
+        )
+        .route(
+            "/pay-adjustments",
+            get(pay_inputs::list_adjustments).post(pay_inputs::create_adjustment),
+        )
+        .route("/pay-adjustments/{id}/void", post(pay_inputs::void_adjustment))
+        .route(
+            "/salary-advances",
+            get(pay_inputs::list_advances).post(pay_inputs::create_advance),
+        )
+        .route("/salary-advances/{id}/void", post(pay_inputs::void_advance))
         // Báo cáo bán hàng (docs/plans/reports.md, T1).
         .route("/reports/summary", get(reports::summary))
         .route("/reports/timeline", get(reports::timeline))

@@ -6801,3 +6801,617 @@ async fn food_cost_flags_lines_with_partial_ingredient_cost() {
     assert_eq!(item["partialCostQuantity"], 1);
     assert_eq!(item["costRatio"], 0.1);
 }
+
+// ----------------------------------------------------------------------
+// Lương 5a, T1 (docs/plans/payroll.md): cài đặt, mức lương, phụ cấp, thưởng / phạt, ứng, khoá tháng đã chốt.
+
+/// Ghi thẳng kỳ lương (API chốt là việc T2). `status`: `locked` hoặc `reopened`.
+async fn set_payroll_run(ctx: &Ctx, t: &Tenant, month: &str, status: &str) -> Uuid {
+    let mut tx = db::tenant_tx(&ctx.pool, t.id).await.unwrap();
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO payroll_runs (id, tenant_id, month, status, locked_at, locked_by, reopened_at, reopened_by, \
+           reopen_reason) \
+         SELECT $1, u.tenant_id, $2::date, $3, now(), u.id, r.at, CASE WHEN r.at IS NULL THEN NULL ELSE u.id END, \
+           CASE WHEN r.at IS NULL THEN NULL ELSE 'sửa công' END \
+         FROM users u, (SELECT CASE WHEN $3 = 'reopened' THEN now() END AS at) r WHERE u.role = 'Owner' LIMIT 1 \
+         ON CONFLICT (tenant_id, month) DO UPDATE SET status = EXCLUDED.status, reopened_at = EXCLUDED.reopened_at, \
+           reopened_by = EXCLUDED.reopened_by, reopen_reason = EXCLUDED.reopen_reason RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(format!("{month}-01"))
+    .bind(status)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    id
+}
+
+async fn ok_post(ctx: &Ctx, token: &str, path: &str, body: Value) -> Value {
+    let (status, res) = post(ctx, token, path, body).await;
+    assert_eq!(status, StatusCode::OK, "{path}: {res}");
+    res
+}
+
+fn id_of(value: &Value) -> String {
+    value["id"].as_str().unwrap().to_owned()
+}
+
+/// Dữ liệu lương đủ mọi loại của một cửa hàng (tháng 11/2026).
+struct PaySeed {
+    staff: String,
+    rate: String,
+    kind: String,
+    adjustment: String,
+    advance: String,
+}
+
+async fn seed_pay(ctx: &Ctx, t: &Tenant, staff: &str) -> PaySeed {
+    let o = &t.owner_token;
+    let rate = ok_post(
+        ctx,
+        o,
+        &format!("/api/employees/{staff}/pay-rates"),
+        json!({ "kind": "hourly", "amount": 25_000, "effectiveFrom": "2026-11-01", "note": " Thử việc " }),
+    )
+    .await;
+    assert_eq!(rate["note"], "Thử việc");
+    let kind = ok_post(
+        ctx,
+        o,
+        "/api/allowance-types",
+        json!({ "name": "Ăn trưa", "basis": "per_workday" }),
+    )
+    .await;
+    ok_post(
+        ctx,
+        o,
+        &format!("/api/employees/{staff}/allowances"),
+        json!({ "allowanceTypeId": kind["id"], "amount": 30_000, "effectiveFrom": "2026-11-01" }),
+    )
+    .await;
+    let adjustment = ok_post(
+        ctx,
+        o,
+        "/api/pay-adjustments",
+        json!({ "userId": staff, "month": "2026-11", "amount": -50_000, "reason": "Vỡ ly" }),
+    )
+    .await;
+    let advance = ok_post(
+        ctx,
+        o,
+        "/api/salary-advances",
+        json!({ "userId": staff, "advancedOn": "2026-11-20", "amount": 1_000_000 }),
+    )
+    .await;
+    PaySeed {
+        staff: staff.to_owned(),
+        rate: id_of(&rate),
+        kind: id_of(&kind),
+        adjustment: id_of(&adjustment),
+        advance: id_of(&advance),
+    }
+}
+
+/// Mọi API nhập liệu lương trên dữ liệu `s`.
+fn pay_calls(s: &PaySeed) -> Vec<(Method, String, Option<Value>)> {
+    let PaySeed {
+        staff,
+        rate,
+        kind,
+        adjustment,
+        advance,
+    } = s;
+    vec![
+        (Method::GET, format!("/api/employees/{staff}/pay-rates"), None),
+        (
+            Method::POST,
+            format!("/api/employees/{staff}/pay-rates"),
+            Some(json!({ "kind": "hourly", "amount": 1, "effectiveFrom": "2026-11-02" })),
+        ),
+        (Method::DELETE, format!("/api/pay-rates/{rate}"), None),
+        (
+            Method::PATCH,
+            format!("/api/allowance-types/{kind}"),
+            Some(json!({ "name": "x" })),
+        ),
+        (Method::GET, format!("/api/employees/{staff}/allowances"), None),
+        (
+            Method::POST,
+            format!("/api/employees/{staff}/allowances"),
+            Some(json!({ "allowanceTypeId": kind, "amount": 1, "effectiveFrom": "2026-11-02" })),
+        ),
+        (
+            Method::POST,
+            format!("/api/pay-adjustments/{adjustment}/void"),
+            Some(json!({ "reason": "x" })),
+        ),
+        (
+            Method::POST,
+            format!("/api/salary-advances/{advance}/void"),
+            Some(json!({ "reason": "x" })),
+        ),
+    ]
+}
+
+const PAY_TABLES: [&str; 8] = [
+    "pay_rates",
+    "allowance_types",
+    "employee_allowances",
+    "pay_adjustments",
+    "salary_advances",
+    "payroll_runs",
+    "payslips",
+    "payslip_lines",
+];
+
+#[tokio::test]
+async fn payroll_tables_are_isolated() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let b = new_tenant(&ctx).await;
+    let (a_staff, _) = create_staff(&ctx, &a.owner_token, "nv-a", vec![]).await;
+    let (b_staff, _) = create_staff(&ctx, &b.owner_token, "nv-b", vec![]).await;
+    let s = seed_pay(&ctx, &a, &a_staff).await;
+    let run = set_payroll_run(&ctx, &a, "2026-10", "locked").await;
+    let staff_id = Uuid::parse_str(&a_staff).unwrap();
+    let slip = Uuid::new_v4();
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    sqlx::query(
+        "INSERT INTO payslips (id, tenant_id, run_id, user_id, pay_kind, gross, deductions, advances, carried_debt, \
+           net) VALUES ($1, $2, $3, $4, 'hourly', 10, 0, 0, 0, 10)",
+    )
+    .bind(slip)
+    .bind(a.id)
+    .bind(run)
+    .bind(staff_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO payslip_lines (id, tenant_id, payslip_id, sort_order, kind, label, amount) \
+         VALUES ($1, $2, $3, 0, 'regular', 'Giờ công', 10)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(a.id)
+    .bind(slip)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // API: dữ liệu của A với B là 404; danh sách của B rỗng.
+    for (method, path, body) in pay_calls(&s) {
+        let (status, _) = owner_call(&ctx, &b, method.clone(), &path, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
+    let (_, types) = get(&ctx, &b.owner_token, "/api/allowance-types").await;
+    assert_eq!(types, json!([]));
+    for path in ["pay-adjustments", "salary-advances"] {
+        let (status, list) = get(
+            &ctx,
+            &b.owner_token,
+            &format!("/api/{path}?month=2026-11&userId={a_staff}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(list, json!({ "month": "2026-11", "locked": false, "items": [] }));
+        // Kỳ đã chốt của A không khoá tháng của B.
+        let (_, list) = get(&ctx, &b.owner_token, &format!("/api/{path}?month=2026-10")).await;
+        assert_eq!(list["locked"], false);
+    }
+    // B ghi khoản cho người của A / dùng loại phụ cấp của A: 400.
+    for (path, body) in [
+        (
+            "/api/pay-adjustments".to_owned(),
+            json!({ "userId": a_staff, "month": "2026-11", "amount": 1, "reason": "x" }),
+        ),
+        (
+            "/api/salary-advances".to_owned(),
+            json!({ "userId": a_staff, "advancedOn": "2026-11-01", "amount": 1 }),
+        ),
+        (
+            format!("/api/employees/{b_staff}/allowances"),
+            json!({ "allowanceTypeId": s.kind, "amount": 1, "effectiveFrom": "2026-11-01" }),
+        ),
+    ] {
+        let (status, _) = post(&ctx, &b.owner_token, &path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+    }
+
+    // DB: transaction của B không thấy, không sửa / xoá được dòng nào của A; mọi bảng của A đều có dữ liệu.
+    for table in PAY_TABLES {
+        let sql = |s: String| sqlx::AssertSqlSafe(s);
+        let mut tx = db::tenant_tx(&ctx.pool, b.id).await.unwrap();
+        let n: i64 = sqlx::query_scalar(sql(format!("SELECT count(*) FROM {table} WHERE tenant_id = $1")))
+            .bind(a.id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(n, 0, "{table}");
+        let deleted = sqlx::query(sql(format!("DELETE FROM {table} WHERE tenant_id = $1")))
+            .bind(a.id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(deleted.rows_affected(), 0, "{table}");
+        drop(tx);
+        // Chép một dòng của A sang transaction của B (giữ tenant_id của A): WITH CHECK chặn.
+        let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+        let row: Value = sqlx::query_scalar(sql(format!("SELECT to_jsonb(x) FROM {table} x LIMIT 1")))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        drop(tx);
+        let mut tx = db::tenant_tx(&ctx.pool, b.id).await.unwrap();
+        let err = sqlx::query(sql(format!(
+            "INSERT INTO {table} SELECT * FROM jsonb_populate_record(NULL::{table}, $1)"
+        )))
+        .bind(row)
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("row-level security"), "{table}: {err}");
+    }
+    // Khoá ngoại ghép: dòng của B không trỏ được sang người của A.
+    let mut tx = db::tenant_tx(&ctx.pool, b.id).await.unwrap();
+    let err = sqlx::query(
+        "INSERT INTO pay_rates (id, tenant_id, user_id, kind, amount, effective_from, created_by) \
+         VALUES ($1, $2, $3, 'hourly', 1, '2026-11-01', $4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(b.id)
+    .bind(staff_id)
+    .bind(Uuid::parse_str(&b_staff).unwrap())
+    .execute(&mut *tx)
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("foreign key"), "{err}");
+}
+
+#[tokio::test]
+async fn payroll_inputs_are_owner_only() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &t).await;
+    let manager = user_token(&ctx, &t, "ql1", "Manager", vec![&shop]).await;
+    let staff = user_token(&ctx, &t, "nv1", "Staff", vec![&shop]).await;
+    let staff_id = me_id(&ctx, &staff).await;
+    let s = seed_pay(&ctx, &t, &staff_id).await;
+
+    let mut calls = pay_calls(&s);
+    calls.extend([
+        (Method::GET, "/api/allowance-types".to_owned(), None),
+        (
+            Method::POST,
+            "/api/allowance-types".to_owned(),
+            Some(json!({ "name": "Xăng", "basis": "monthly" })),
+        ),
+        (Method::GET, "/api/pay-adjustments?month=2026-11".to_owned(), None),
+        (
+            Method::POST,
+            "/api/pay-adjustments".to_owned(),
+            Some(json!({ "userId": staff_id, "month": "2026-11", "amount": 1, "reason": "x" })),
+        ),
+        (Method::GET, "/api/salary-advances?month=2026-11".to_owned(), None),
+        (
+            Method::POST,
+            "/api/salary-advances".to_owned(),
+            Some(json!({ "userId": staff_id, "advancedOn": "2026-11-20", "amount": 1 })),
+        ),
+        (
+            Method::PATCH,
+            "/api/tenant".to_owned(),
+            Some(json!({ "standardWorkdays": 24 })),
+        ),
+        // Nhật ký có số tiền lương: chỉ Chủ quán xem được (Q27).
+        (Method::GET, "/api/audit-log".to_owned(), None),
+        (Method::GET, "/api/audit-log?action=pay_rate.create".to_owned(), None),
+    ]);
+    for token in [&manager, &staff] {
+        for (method, path, body) in &calls {
+            let (status, _) = call(&ctx.app, method.clone(), path, Some(token), body.clone()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        }
+    }
+
+    // Cài đặt lương: mặc định, sửa, giá trị sai; vai trò khác nhận `null` ở cả `me` và lúc đăng nhập.
+    let (_, me) = get(&ctx, &t.owner_token, "/api/auth/me").await;
+    assert_eq!(me["tenant"]["standardWorkdays"], 26);
+    assert_eq!(me["tenant"]["overtimeMultiplier"], 1.0);
+    assert_eq!(me["tenant"]["latePenaltyAmount"], 0);
+    assert_eq!(me["tenant"]["absencePenaltyAmount"], 0);
+    let settings = json!({ "standardWorkdays": 24, "overtimeMultiplier": 1.55, "latePenaltyAmount": 20_000,
+                           "absencePenaltyAmount": 100_000 });
+    let (status, body) = patch(&ctx, &t.owner_token, "/api/tenant", settings.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, login_body) = login(&ctx, &t.code, "nv1", "nv1-pass-123").await;
+    let (_, manager_me) = get(&ctx, &manager, "/api/auth/me").await;
+    let (_, staff_me) = get(&ctx, &staff, "/api/auth/me").await;
+    assert_eq!(manager_me["tenant"]["dayStartHour"], 4);
+    for (key, value) in settings.as_object().unwrap() {
+        assert_eq!(&body[key], value, "{key}");
+        for other in [&manager_me["tenant"], &staff_me["tenant"]] {
+            assert_eq!(other.get(key), Some(&Value::Null), "{key}");
+        }
+        assert!(login_body["user"]["tenant"][key].is_null(), "{key}");
+    }
+    let (_, log) = get(&ctx, &t.owner_token, "/api/audit-log?action=tenant.update_settings").await;
+    assert_eq!(
+        log["items"][0]["changes"]["overtimeMultiplier"],
+        json!({ "from": 1.0, "to": 1.55 })
+    );
+    for bad in [
+        json!({ "standardWorkdays": 0 }),
+        json!({ "standardWorkdays": 32 }),
+        json!({ "overtimeMultiplier": 0.9 }),
+        json!({ "overtimeMultiplier": 5.1 }),
+        json!({ "overtimeMultiplier": 1.555 }),
+        json!({ "latePenaltyAmount": -1 }),
+        json!({ "absencePenaltyAmount": -1 }),
+    ] {
+        let (status, _) = patch(&ctx, &t.owner_token, "/api/tenant", bad.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn payroll_inputs_validate_and_audit() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let o = t.owner_token.as_str();
+    let (staff, _) = create_staff(&ctx, o, "nv1", vec![]).await;
+    let s = seed_pay(&ctx, &t, &staff).await;
+    let rates = format!("/api/employees/{staff}/pay-rates");
+    let allowances = format!("/api/employees/{staff}/allowances");
+    let ghost = Uuid::new_v4();
+
+    // Giá trị sai → 400.
+    let rate = |kind: &str, amount: i64, from: &str| json!({ "kind": kind, "amount": amount, "effectiveFrom": from });
+    let assign =
+        |amount: i64, from: &str| json!({ "allowanceTypeId": s.kind, "amount": amount, "effectiveFrom": from });
+    let adjust = |month: &str, amount: i64, reason: &str| json!({ "userId": staff, "month": month, "amount": amount, "reason": reason });
+    let advance = |on: &str, amount: i64| json!({ "userId": staff, "advancedOn": on, "amount": amount });
+    let tomorrow = (business_today(&ctx, &t).await + chrono::Duration::days(1)).to_string();
+    for (path, body) in [
+        (rates.as_str(), rate("daily", 1, "2026-11-05")),
+        (&rates, rate("hourly", 0, "2026-11-05")),
+        (&rates, rate("hourly", 1_000_000_001, "2026-11-05")),
+        (&rates, rate("hourly", 1, "2026-11-31")),
+        (&rates, rate("hourly", 1, "1999-11-01")),
+        (&allowances, assign(-1, "2026-11-05")),
+        (&allowances, assign(1, "05/11/2026")),
+        (
+            &allowances,
+            json!({ "allowanceTypeId": ghost, "amount": 1, "effectiveFrom": "2026-11-05" }),
+        ),
+        ("/api/allowance-types", json!({ "name": "Xăng" })),
+        ("/api/allowance-types", json!({ "name": " ", "basis": "monthly" })),
+        ("/api/allowance-types", json!({ "name": "Xăng", "basis": "daily" })),
+        ("/api/pay-adjustments", adjust("2026-13", 1, "x")),
+        ("/api/pay-adjustments", adjust("2026-11", 0, "x")),
+        ("/api/pay-adjustments", adjust("2026-11", 1, &"x".repeat(201))),
+        (
+            "/api/pay-adjustments",
+            json!({ "userId": ghost, "month": "2026-11", "amount": 1, "reason": "x" }),
+        ),
+        ("/api/salary-advances", advance("2026-11-20", 0)),
+        ("/api/salary-advances", advance(&tomorrow, 1)),
+        (
+            "/api/salary-advances",
+            json!({ "userId": ghost, "advancedOn": "2026-11-20", "amount": 1 }),
+        ),
+    ] {
+        let (status, res) = post(&ctx, o, path, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {body}: {res}");
+    }
+    for path in ["/api/pay-adjustments", "/api/salary-advances?month=2026-1"] {
+        assert_eq!(get(&ctx, o, path).await.0, StatusCode::BAD_REQUEST, "{path}");
+    }
+    let ghost_rates = format!("/api/employees/{ghost}/pay-rates");
+    assert_eq!(get(&ctx, o, &ghost_rates).await.0, StatusCode::NOT_FOUND);
+
+    // Trùng → 409: cùng người cùng ngày; tên phụ cấp không phân biệt hoa thường.
+    for (path, body) in [
+        (rates.as_str(), rate("monthly", 7_800_000, "2026-11-01")),
+        (&allowances, assign(40_000, "2026-11-01")),
+        ("/api/allowance-types", json!({ "name": "ăn TRƯA", "basis": "monthly" })),
+    ] {
+        let (status, res) = post(&ctx, o, path, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {res}");
+        assert_ne!(res["code"], "payroll_locked");
+    }
+
+    // Lịch sử mức lương: mới nhất trước; xoá được, xoá lần hai 404.
+    let second = ok_post(&ctx, o, &rates, rate("monthly", 7_800_000, "2026-12-01")).await;
+    assert_eq!(second["effectiveFrom"], "2026-12-01");
+    let (_, list) = get(&ctx, o, &rates).await;
+    assert_eq!(
+        (&list[0]["kind"], &list[1]["kind"]),
+        (&json!("monthly"), &json!("hourly"))
+    );
+    let path = format!("/api/pay-rates/{}", id_of(&second));
+    assert_eq!(
+        owner_call(&ctx, &t, Method::DELETE, &path, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        owner_call(&ctx, &t, Method::DELETE, &path, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Loại phụ cấp: đã gán thì không đổi cách tính, đổi tên / ngừng dùng được; ngừng dùng chỉ còn cho dừng (0 đ).
+    let kind = format!("/api/allowance-types/{}", s.kind);
+    let (status, _) = patch(&ctx, o, &kind, json!({ "basis": "monthly" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, body) = patch(&ctx, o, &kind, json!({ "name": "Cơm trưa", "active": false })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (&body["name"], &body["basis"]),
+        (&json!("Cơm trưa"), &json!("per_workday"))
+    );
+    let (status, _) = post(&ctx, o, &allowances, assign(35_000, "2026-12-01")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let stop = ok_post(&ctx, o, &allowances, assign(0, "2026-12-01")).await;
+    assert_eq!((&stop["amount"], &stop["typeActive"]), (&json!(0), &json!(false)));
+    let free = ok_post(
+        &ctx,
+        o,
+        "/api/allowance-types",
+        json!({ "name": "Xăng", "basis": "monthly" }),
+    )
+    .await;
+    assert_eq!(free["sortOrder"], 1);
+    let path = format!("/api/allowance-types/{}", id_of(&free));
+    let (status, body) = patch(&ctx, o, &path, json!({ "basis": "per_workday" })).await;
+    assert_eq!((status, &body["basis"]), (StatusCode::OK, &json!("per_workday")));
+
+    // Huỷ: bắt buộc lý do, không huỷ hai lần; dòng vẫn còn trong danh sách.
+    let (status, body) = post(&ctx, o, "/api/pay-adjustments", adjust("2026-11", 1, "  ")).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::BAD_REQUEST, &json!("reason_required"))
+    );
+    for (name, id) in [("pay-adjustments", &s.adjustment), ("salary-advances", &s.advance)] {
+        let path = format!("/api/{name}/{id}/void");
+        for bad in [json!({}), json!({ "reason": " " })] {
+            let (status, body) = post(&ctx, o, &path, bad).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(body["code"], "reason_required");
+        }
+        let body = ok_post(&ctx, o, &path, json!({ "reason": "Nhập nhầm" })).await;
+        assert_eq!(body["voidReason"], "Nhập nhầm");
+        assert!(body["voidedAt"].is_string() && body["voidedByName"].is_string());
+        let (status, _) = post(&ctx, o, &path, json!({ "reason": "lần hai" })).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (_, list) = get(&ctx, o, &format!("/api/{name}?month=2026-11&userId={staff}")).await;
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
+        assert_eq!(list["items"][0]["voidReason"], "Nhập nhầm");
+        let (_, list) = get(&ctx, o, &format!("/api/{name}?month=2026-12")).await;
+        assert_eq!(list["items"], json!([]));
+    }
+
+    // Người đã bị khoá tài khoản vẫn nhập được (Q18).
+    let (status, _) = patch(&ctx, o, &format!("/api/users/{staff}"), json!({ "disabled": true })).await;
+    assert_eq!(status, StatusCode::OK);
+    ok_post(&ctx, o, "/api/pay-adjustments", adjust("2026-11", 200_000, "Thưởng")).await;
+
+    // Mỗi thay đổi thành công một dòng nhật ký (Q27); thao tác lỗi không ghi.
+    for (action, n) in [
+        ("pay_rate.create", 2),
+        ("pay_rate.delete", 1),
+        ("allowance_type.create", 2),
+        ("allowance_type.update", 2),
+        ("allowance.create", 2),
+        ("pay_adjustment.create", 2),
+        ("pay_adjustment.void", 1),
+        ("advance.create", 1),
+        ("advance.void", 1),
+    ] {
+        assert_eq!(audit_count(&ctx, &t, action).await, n, "{action}");
+    }
+    let (_, log) = get(&ctx, o, "/api/audit-log?action=pay_adjustment.void").await;
+    let changes = &log["items"][0]["changes"];
+    assert_eq!(changes["amount"], json!({ "from": -50_000 }));
+    assert_eq!(changes["voidReason"]["to"], "Nhập nhầm");
+}
+
+fn assert_locked((status, body): (StatusCode, Value), month: &str) {
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "payroll_locked", "{body}");
+    assert!(body["message"].as_str().unwrap().contains(month), "{body}");
+}
+
+#[tokio::test]
+async fn locked_payroll_month_blocks_inputs() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let o = t.owner_token.as_str();
+    let (staff, _) = create_staff(&ctx, o, "nv1", vec![]).await;
+    let s = seed_pay(&ctx, &t, &staff).await;
+    let rates = format!("/api/employees/{staff}/pay-rates");
+    let allowances = format!("/api/employees/{staff}/allowances");
+    let rate = |from: &str| json!({ "kind": "hourly", "amount": 30_000, "effectiveFrom": from });
+    let assign = |from: &str| json!({ "allowanceTypeId": s.kind, "amount": 1, "effectiveFrom": from });
+    let adjust = |month: &str| json!({ "userId": staff, "month": month, "amount": 1, "reason": "x" });
+    let advance = |on: &str| json!({ "userId": staff, "advancedOn": on, "amount": 1 });
+    let delete = format!("/api/pay-rates/{}", s.rate);
+    let void_adjustment = format!("/api/pay-adjustments/{}/void", s.adjustment);
+    let void_advance = format!("/api/salary-advances/{}/void", s.advance);
+    let reason = json!({ "reason": "x" });
+
+    set_payroll_run(&ctx, &t, "2026-11", "locked").await;
+    let m = "11/2026";
+    // Hiệu lực trong tháng đã chốt (ngày đầu, ngày cuối) và lùi về trước đều bị chặn.
+    for from in ["2026-11-02", "2026-11-30", "2026-10-15", "2025-01-01"] {
+        assert_locked(post(&ctx, o, &rates, rate(from)).await, m);
+        assert_locked(post(&ctx, o, &allowances, assign(from)).await, m);
+    }
+    assert_locked(owner_call(&ctx, &t, Method::DELETE, &delete, None).await, m);
+    assert_locked(post(&ctx, o, "/api/pay-adjustments", adjust("2026-11")).await, m);
+    assert_locked(post(&ctx, o, "/api/salary-advances", advance("2026-11-01")).await, m);
+    assert_locked(post(&ctx, o, "/api/salary-advances", advance("2026-11-30")).await, m);
+    assert_locked(post(&ctx, o, &void_adjustment, reason.clone()).await, m);
+    assert_locked(post(&ctx, o, &void_advance, reason.clone()).await, m);
+    for name in ["pay-adjustments", "salary-advances"] {
+        let (_, list) = get(&ctx, o, &format!("/api/{name}?month=2026-11")).await;
+        assert_eq!(list["locked"], true);
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    }
+
+    // Tháng sau vẫn nhập được; khoản chỉ thuộc một tháng thì tháng trước cũng được.
+    ok_post(&ctx, o, &rates, rate("2026-12-01")).await;
+    ok_post(&ctx, o, &allowances, assign("2026-12-01")).await;
+    for month in ["2026-10", "2026-12"] {
+        ok_post(&ctx, o, "/api/pay-adjustments", adjust(month)).await;
+    }
+    ok_post(&ctx, o, "/api/salary-advances", advance("2026-10-31")).await;
+    ok_post(&ctx, o, "/api/salary-advances", advance("2026-12-01")).await;
+
+    // Mở lại kỳ: sửa được hết.
+    set_payroll_run(&ctx, &t, "2026-11", "reopened").await;
+    ok_post(&ctx, o, &rates, rate("2026-10-15")).await;
+    let (status, _) = owner_call(&ctx, &t, Method::DELETE, &delete, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    ok_post(&ctx, o, &void_adjustment, reason.clone()).await;
+    ok_post(&ctx, o, &void_advance, reason).await;
+}
+
+/// Chốt lương đang chạy (giữ khoá dòng `tenants`): lượt nhập phải chờ, rồi thấy kỳ vừa chốt → 409.
+/// Ngược lại, thao tác không thuộc lương vẫn chạy bình thường.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn payroll_input_waits_for_running_lock() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let (staff, _) = create_staff(&ctx, &t.owner_token, "nv1", vec![]).await;
+
+    let mut locking = db::tenant_tx(&ctx.pool, t.id).await.unwrap();
+    sqlx::query("SELECT 1 FROM tenants WHERE id = app_tenant_id() FOR NO KEY UPDATE")
+        .execute(&mut *locking)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO payroll_runs (id, tenant_id, month, status, locked_at, locked_by) \
+         SELECT $1, tenant_id, '2026-11-01', 'locked', now(), id FROM users WHERE role = 'Owner'",
+    )
+    .bind(Uuid::new_v4())
+    .execute(&mut *locking)
+    .await
+    .unwrap();
+
+    let (app, token) = (ctx.app.clone(), t.owner_token.clone());
+    let body = json!({ "kind": "hourly", "amount": 1, "effectiveFrom": "2026-11-01" });
+    let path = format!("/api/employees/{staff}/pay-rates");
+    let mut input = tokio::spawn(async move { call(&app, Method::POST, &path, Some(&token), Some(body)).await });
+    let waited = tokio::time::timeout(std::time::Duration::from_millis(700), &mut input).await;
+    assert!(waited.is_err(), "lượt nhập phải chờ thao tác chốt");
+
+    // Tạo tài khoản (khoá ngoại tới `tenants`) không bị chặn trong lúc chốt.
+    let create = create_staff(&ctx, &t.owner_token, "nv2", vec![]);
+    tokio::time::timeout(std::time::Duration::from_secs(10), create)
+        .await
+        .expect("khoá chốt lương không được chặn thao tác khác");
+
+    locking.commit().await.unwrap();
+    assert_locked(input.await.unwrap(), "11/2026");
+}

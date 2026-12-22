@@ -41,14 +41,26 @@ pub struct TenantDto {
     pub early_checkin_minutes: i16,
     /// Phép năm mặc định (ngày, bước 0,5) khi chưa đặt riêng cho người.
     pub default_leave_days: f64,
+    /// Cài đặt lương (Q13 của docs/plans/payroll.md): `null` khi người xem không phải Chủ quán.
+    pub standard_workdays: Option<i16>,
+    pub overtime_multiplier: Option<f64>,
+    pub late_penalty_amount: Option<i64>,
+    pub absence_penalty_amount: Option<i64>,
 }
 
-pub async fn fetch_tenant(tx: &mut Tx, tenant_id: Uuid) -> AppResult<TenantDto> {
+/// `show_payroll`: người xem là Chủ quán; không thì cài đặt lương là `null`.
+pub async fn fetch_tenant(tx: &mut Tx, tenant_id: Uuid, show_payroll: bool) -> AppResult<TenantDto> {
     Ok(sqlx::query_as(
         "SELECT id, code, name, status, expires_at, timezone, day_start_hour, late_grace_minutes, \
-               early_checkin_minutes, default_leave_days::float8 AS default_leave_days FROM tenants WHERE id = $1",
+               early_checkin_minutes, default_leave_days::float8 AS default_leave_days, \
+               CASE WHEN $2 THEN standard_workdays END AS standard_workdays, \
+               CASE WHEN $2 THEN overtime_multiplier::float8 END AS overtime_multiplier, \
+               CASE WHEN $2 THEN late_penalty_amount END AS late_penalty_amount, \
+               CASE WHEN $2 THEN absence_penalty_amount END AS absence_penalty_amount \
+         FROM tenants WHERE id = $1",
     )
     .bind(tenant_id)
+    .bind(show_payroll)
     .fetch_one(&mut **tx)
     .await?)
 }
@@ -115,7 +127,7 @@ async fn me_dto(tx: &mut Tx, tenant_id: Uuid, user_id: Uuid) -> AppResult<MeDto>
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| AppError::Unauthorized("Tài khoản không còn tồn tại.".to_owned()))?;
-    let tenant = fetch_tenant(tx, tenant_id).await?;
+    let tenant = fetch_tenant(tx, tenant_id, u.role == auth::OWNER).await?;
     let shops = visible_shops(tx, u.id, &u.role).await?;
     Ok(MeDto {
         id: u.id,

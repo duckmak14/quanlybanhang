@@ -17,6 +17,10 @@ pub enum AppError {
     TenantInactive,
     /// Người được thao tác hộ (xếp ca, thêm lượt chấm, tạo đơn nghỉ) đã bị khoá tài khoản: 400, `code = user_disabled`.
     UserDisabled,
+    /// Dữ liệu thuộc tháng đã chốt lương (ngày 1 của tháng đó): 409, `code = payroll_locked`.
+    PayrollLocked(chrono::NaiveDate),
+    /// Thao tác bắt buộc có lý do: 400, `code = reason_required`.
+    ReasonRequired,
     /// Sai quá nhiều lần (đăng nhập / đổi mật khẩu): 429 + `Retry-After`, `code = too_many_attempts`.
     TooManyAttempts {
         retry_after_secs: u64,
@@ -59,6 +63,19 @@ impl IntoResponse for AppError {
                 StatusCode::BAD_REQUEST,
                 USER_DISABLED_MESSAGE.to_owned(),
                 Some("user_disabled"),
+            ),
+            AppError::PayrollLocked(month) => (
+                StatusCode::CONFLICT,
+                format!(
+                    "Tháng {} đã chốt lương. Mở lại kỳ lương trước khi thay đổi.",
+                    month.format("%m/%Y")
+                ),
+                Some("payroll_locked"),
+            ),
+            AppError::ReasonRequired => (
+                StatusCode::BAD_REQUEST,
+                "Cần nhập lý do.".to_owned(),
+                Some("reason_required"),
             ),
             AppError::TooManyAttempts { retry_after_secs } => (
                 StatusCode::TOO_MANY_REQUESTS,

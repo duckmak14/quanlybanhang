@@ -108,7 +108,7 @@ ca vắng, ngày nghỉ theo loại, phụ cấp, điều chỉnh, ứng, nợ �
 ## 4. API (Chủ quán, trừ khi ghi khác; mọi truy vấn trong `db::tenant_tx`)
 | Phương thức | Đường dẫn | Ghi chú |
 |---|---|---|
-| PATCH | `/api/tenant/settings` | thêm 4 trường cài đặt lương (Chủ quán) |
+| PATCH | `/api/tenant` | thêm 4 trường cài đặt lương (Chủ quán) |
 | GET / POST | `/api/employees/{id}/pay-rates` | lịch sử mức lương; thêm mức (`kind`, `amount`, `effectiveFrom`, `note`) |
 | DELETE | `/api/pay-rates/{id}` | chỉ khi `effectiveFrom` thuộc tháng chưa chốt |
 | GET / POST | `/api/allowance-types`; PATCH `/api/allowance-types/{id}` | danh mục phụ cấp |
@@ -157,3 +157,77 @@ Nhật ký: `GET /api/audit-log` lọc các hành động lương khi người x
 
 Sau T4: gộp `feat/payroll` vào `main` (hỏi trước), rồi viết tài liệu DB (bảng mới + cập nhật `tenants`) và tài liệu chức
 năng (mỗi chức năng một tài liệu, có công thức mục 3) lên Drive theo `CLAUDE.md` mục 8.
+
+## 8. Bàn giao T1 (nền dữ liệu + API nhập liệu)
+Migration `20261224000000_payroll.sql` (4 cột `tenants` + 8 bảng), `routes/pay_inputs.rs`, `routes/payroll_lock.rs`,
+kiểu / endpoint `endpoints.pay` / hook ở frontend. T2 **không cần** thêm migration.
+
+### 8.1 Quyết định khi làm
+- **Cài đặt lương** sửa qua `PATCH /api/tenant` (đường dẫn có sẵn; mục 4 đã sửa lại cho đúng): `standardWorkdays`,
+  `overtimeMultiplier` (tối đa 2 chữ số thập phân), `latePenaltyAmount`, `absencePenaltyAmount` (0–100 triệu). Thông tin cửa
+  hàng nằm trong `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/me/password` của **mọi vai trò**: 4 trường này trả `null`
+  khi người xem không phải Chủ quán (`fetch_tenant(.., show_payroll)`).
+- **Nhật ký (Q27) không cần lọc**: `GET /api/audit-log` vốn chỉ cho Chủ quán (403 với Quản lý / Nhân viên, có test), nên T2
+  bỏ được việc lọc. Nếu sau này mở nhật ký cho Quản lý thì phải lọc `pay_rate.*`, `allowance*.*`, `pay_adjustment.*`,
+  `advance.*`, `payroll.*` **và** 4 trường lương trong `tenant.update_settings`.
+- Đổi `basis` của loại phụ cấp đã gán cho người → 409 (số tiền đã gán sẽ đổi nghĩa, cả với tháng đã chốt nếu mở lại). Đổi tên /
+  ngừng dùng thì được.
+- Loại phụ cấp ngừng dùng (`active = false`): không gán mới được; **người đang hưởng vẫn hưởng** tới khi có dòng 0 đ. T2 tính
+  theo dòng `employee_allowances`, không xét `active`.
+- Ngày ứng không ở tương lai (theo ngày kinh doanh). Mỗi khoản tiền tối đa 1 tỷ đồng. Ngày hiệu lực mức lương / phụ cấp được ở
+  tương lai.
+- Người đã khoá tài khoản vẫn nhập được (Q18).
+- Đổi cài đặt lương không bị chặn bởi tháng đã chốt (phiếu là ảnh chụp); mở lại rồi chốt lại sẽ dùng cài đặt mới.
+
+### 8.2 API (chỉ Chủ quán; người / dòng của cửa hàng khác → 404, id sai trong body → 400)
+| API | Request | Response |
+|---|---|---|
+| `GET /api/employees/{id}/pay-rates` | — | `PayRate[]`, mới nhất trước |
+| `POST` cùng đường dẫn | `{kind, amount, effectiveFrom, note?}` | `PayRate`; trùng ngày → 409 |
+| `DELETE /api/pay-rates/{id}` | — | 204 |
+| `GET` / `POST /api/allowance-types`, `PATCH …/{id}` | `{name, basis, active?, sortOrder?}` (PATCH: trường thiếu giữ nguyên) | `AllowanceType`; trùng tên → 409 |
+| `GET /api/employees/{id}/allowances` | — | `EmployeeAllowance[]` cả lịch sử |
+| `POST` cùng đường dẫn | `{allowanceTypeId, amount, effectiveFrom}` (0 = dừng) | `EmployeeAllowance`; trùng loại + ngày → 409 |
+| `GET /api/pay-adjustments?month=&userId=` | `month` bắt buộc | `{month, locked, items: PayAdjustment[]}`, kể cả khoản đã huỷ |
+| `POST /api/pay-adjustments` | `{userId, month, amount, reason}` | `PayAdjustment` |
+| `GET /api/salary-advances?month=&userId=` | `month` bắt buộc | `{month, locked, items: SalaryAdvance[]}`, kể cả khoản đã huỷ |
+| `POST /api/salary-advances` | `{userId, advancedOn, amount, note?}` | `SalaryAdvance` |
+| `POST …/{id}/void` (cả hai) | `{reason}` | dòng sau khi huỷ; đã huỷ → 409 (không có `code`) |
+
+Lỗi có `code`: `payroll_locked` (409, `AppError::PayrollLocked(tháng)`), `reason_required` (400, `AppError::ReasonRequired`) — T2
+dùng lại hai biến thể này. `locked` trong danh sách để T3 khoá nút mà không phải chờ API bảng lương của T2.
+
+Nhật ký: `pay_rate.create|delete`, `allowance_type.create|update`, `allowance.create`, `pay_adjustment.create|void`,
+`advance.create|void`; `targetType`: `pay_rate`, `allowance_type`, `employee_allowance`, `pay_adjustment`, `salary_advance`.
+Nhãn tiếng Việt (`sections/audit/labels.ts`) thuộc T3.
+
+### 8.3 Khoá tháng đã chốt — T2 phải dùng đúng cách này
+Hàm chung ở `routes/payroll_lock.rs`:
+- `ensure_month_open(tx, date)`: khoản chỉ thuộc một tháng (điều chỉnh, ứng) → 409 khi tháng chứa `date` đã chốt.
+- `ensure_open_from(tx, date)`: dữ liệu có hiệu lực từ `date` (mức lương, phụ cấp) → 409 khi tháng chứa `date` **hoặc bất kỳ
+  tháng nào sau đó** đã chốt. Cố ý chặn rộng: không xét đã có mức mới hơn che hay chưa.
+- `is_month_locked(tx, date)`: chỉ để hiển thị (T2 dùng cho `payrollLocked`), không khoá.
+
+Chống đua: hai hàm `ensure_*` khoá dòng `tenants` của cửa hàng bằng `FOR SHARE` rồi mới đọc `payroll_runs`. Thao tác **chốt / mở
+lại** của T2, trong cùng transaction và **trước mọi truy vấn khác**, phải chạy riêng một lệnh:
+```sql
+SELECT 1 FROM tenants WHERE id = app_tenant_id() FOR NO KEY UPDATE
+```
+rồi mới đọc dữ liệu tính lương và ghi `payroll_runs` / `payslips`. Khoá này chờ các lượt nhập đang dở, chặn lượt mới tới khi commit
+và xếp hàng hai lần chốt song song; đổi cài đặt lương (`UPDATE tenants`) cũng phải chờ. Không dùng `FOR UPDATE`: sẽ chặn cả bán
+hàng, chấm công (khoá ngoại tới `tenants`). Test `payroll_input_waits_for_running_lock` kiểm hành vi này. Chấm công / đơn nghỉ không
+đi qua khoá (Q12 cho sửa sau chốt), nên T2 đọc mọi số liệu công trong một transaction.
+
+### 8.4 Lưu ý bảng cho T2
+- `payroll_runs.status = 'reopened'` cần đủ `reopened_at/by/reason`; chốt lại: `UPDATE` cùng dòng về `locked`, giữ `reopened_*`.
+- `payslips`: `pay_kind` NULL chỉ khi `no_rate`; `paid_at/method/by` cùng có hoặc cùng trống. Xoá phiếu tự xoá dòng phiếu.
+- `payslip_lines.kind` cho phép: `regular`, `overtime`, `paid_leave`, `base`, `day_deduction`, `allowance`, `late_penalty`,
+  `absence_penalty`, `adjustment`, `advance`, `advance_debt` (nợ ứng tháng trước).
+- Nợ ứng nối tháng: nên chặn mở lại tháng M khi M+1 đang chốt, và chốt M khi M+1 đã chốt; T1 chỉ khoá theo đúng tháng của khoản
+  ứng nên không tự chặn được chuỗi này.
+
+### 8.5 Còn thiếu so với màn hình T3 (chưa làm, chờ quyết định)
+- Mục 5 cần "danh sách người + mức hiện tại" nhưng mục 4 không có API trả mức hiện tại của mọi người: T3 phải gọi
+  `pay-rates` từng người, hoặc thêm `GET /api/pay-rates` (mức đang áp dụng của mọi người).
+- Dòng phụ cấp gán nhầm số tiền không xoá được (mục 4 chỉ có GET / POST, trùng ngày → 409); chỉ thêm được dòng mới từ ngày khác.
+  Đề xuất `DELETE /api/employee-allowances/{id}` với cùng luật khoá như mức lương.
