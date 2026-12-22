@@ -69,3 +69,54 @@ cáo; mỗi tab: thẻ số tổng + biểu đồ (`@mui/x-charts`) + bảng chi
 14. **Báo cáo theo giờ** dùng giờ **thanh toán** (không phải giờ tạo đơn)? ➡️ **Đồng ý** (khớp doanh thu).
 15. **Gộp mọi quán**: có thêm bảng tách theo từng quán ở Tổng quan? ➡️ **Có**.
 16. **Chia việc** (T1 ∥ T2) → T3 → T4 như mục 6? ➡️ **Đồng ý**.
+
+## 8. Chi tiết T2 đã làm (backend kho + food cost, cho T4 dựa vào)
+- **Không migration, không dependency.** Route ở `backend/src/routes/reports_stock.rs`; công thức thuần ở cuối
+  `backend/src/reports.rs` (mục "Kho + food cost (T2)"): `stock_flows`, `stock_flow_values`, `food_cost_items`,
+  `food_cost_summary`, `cost_ratio` (unit test `reports::stock_tests`).
+- **Phần chung tạm (thay khi gộp với T1)**: trong `reports_stock.rs` có `ReportQuery` (`from`, `to` mặc định hôm nay;
+  `shopId` chuỗi, rỗng = mọi quán), `check_report_period` (≤ 366 ngày, `from ≤ to` → 400), `report_scope`
+  (Nhân viên → 403; `shopId` → `require_shop(Work)`, Quản lý chưa gán → 404; trống → `visible_shops`), và
+  `split_order_discount` (Q6). Khi gộp T1 + T2: xoá bốn thứ này, gọi hàm chung của T1 (cùng luật); giữ test của T1.
+- **Food cost** — quyết định tự đưa ra:
+  - Giá vốn công thức **gán theo đơn**: `−Σ value_delta (sale + sale_reversal)` của dòng món thuộc đơn `paid` có
+    ngày kinh doanh `paid_at` trong kỳ (không theo thời điểm biến động) → khớp đúng doanh thu. Đơn `voided` không tính
+    (bán + đảo triệt tiêu).
+  - Dòng **"đã có giá vốn"** = giá vốn ≠ 0 (có công thức lúc bán và nguyên liệu có giá). Dòng không có: cộng
+    `missingCostQuantity` của món, doanh thu vào `missingCostRevenue`, không vào mẫu số tỷ lệ.
+  - Tỷ lệ = giá vốn / `costedRevenue`, làm tròn 4 chữ số (`0.1131` = 11,31 %), `null` khi mẫu số ≤ 0. `actualRatio`
+    cũng chia cho `costedRevenue`.
+  - Thực tế = công thức + `wasteCost` + `countCost`; hai số này lấy **mọi** biến động của phiếu `waste` / `count` có
+    ngày kinh doanh `created_at` trong kỳ, kể cả dòng `doc_reversal` khi huỷ chính phiếu đó (huỷ phiếu trong kỳ thì trừ lại).
+  - Món gom theo `item_id`, tên lấy tên hiện tại trong `menu_items`; xếp doanh thu giảm dần.
+- **Kho**: nhập – xuất – tồn theo (quán, nguyên liệu) đúng mục 2; mọi cột là **tổng có dấu** (xuất âm), cột `sale` gồm
+  `sale_reversal`, `docReversal` = huỷ phiếu mọi loại; `closing = opening + Σ cột` (test kiểm khớp `shop_stock` khi `to`
+  là hôm nay). Bỏ dòng mọi cột = 0 (bán rồi huỷ trong kỳ, không tồn đầu). `totalValue` chỉ cộng giá trị. Hao hụt theo lý
+  do (`wasteByReason`) và chênh lệch kiểm (`countVariances`) tính ròng, kể cả dòng đảo khi huỷ phiếu trong kỳ; bỏ
+  mục bằng 0. Xếp theo tên quán, tên nguyên liệu.
+- **Shape JSON** (camelCase, tiền đồng, số lượng đơn vị gốc; kiểu TS `FoodCostReport`, `StockReport` trong
+  `frontend/src/types/api.ts`, hook `useFoodCostReport(filter)`, `useStockReport(filter)`, `endpoints.reports`):
+```jsonc
+// GET /api/reports/food-cost?from=2026-12-01&to=2026-12-22&shopId=
+{ "from": "2026-12-01", "to": "2026-12-22", "shopIds": ["…"],
+  "summary": { "revenue": 100000, "costedRevenue": 63636, "missingCostRevenue": 36364, "theoreticalCost": 7200,
+               "wasteCost": 9000, "countCost": 1300, "actualCost": 17500, "theoreticalRatio": 0.1131,
+               "actualRatio": 0.275, "grossProfit": 92800, "actualGrossProfit": 82500 },
+  "items": [{ "itemId": "…", "itemName": "Trà sữa", "quantity": 3, "revenue": 100000, "costedRevenue": 63636,
+              "cost": 7200, "missingCostQuantity": 1, "costRatio": 0.1131, "grossProfit": 92800 }] }
+// GET /api/reports/stock?from=…&to=…&shopId=
+{ "from": "…", "to": "…", "shopIds": ["…"],
+  "rows": [{ "shopId": "…", "shopName": "…", "ingredientId": "…", "ingredientName": "Sữa", "baseUnit": "ml",
+             "opening": { "quantity": 0, "value": 0 }, "receipt": { "quantity": 2000, "value": 60000 },
+             "transferIn": {…}, "sale": { "quantity": -200, "value": -6000 }, "waste": {…}, "count": {…},
+             "transferOut": {…}, "docReversal": {…}, "closing": { "quantity": 1000, "value": 30000 } }],
+  "totalValue": { "opening": 0, "receipt": 80000, "transferIn": 0, "sale": -7200, "waste": -9800, "count": -1300,
+                  "transferOut": -13500, "docReversal": 800, "closing": 49000 },
+  "wasteByReason": [{ "reason": "spilled", "value": 9000 }],
+  "countVariances": [{ "shopId": "…", "shopName": "…", "ingredientId": "…", "ingredientName": "Sữa",
+                       "baseUnit": "ml", "quantity": -50, "value": -1500 }] }
+```
+- **Test tích hợp** (`backend/tests/api.rs`, cuối file): `food_cost_and_stock_reports` (nhập, bán có / không công
+  thức + giảm giá đơn, huỷ hoá đơn, phiếu huỷ + huỷ phiếu, kiểm thừa / thiếu, chuyển quán; số đúng từng đồng; tồn cuối
+  khớp `shop_stock`; kỳ sau thành tồn đầu; quyền; kỳ sai / quá 366 ngày → 400) và `stock_reports_are_isolated`.
+- Truy vấn dùng `business_date(created_at)` / `business_date(paid_at)` trên từng dòng (chưa có chỉ mục, Q8).

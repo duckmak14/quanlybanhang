@@ -175,6 +175,12 @@ export const endpoints = {
     /** `{ stationId }`: xong mọi món chờ của đơn ở trạm. */
     orderDone: (id: string) => `/api/orders/${id}/done`,
   },
+  reports: {
+    /** Food cost (`?from=&to=&shopId=`). */
+    foodCost: '/api/reports/food-cost',
+    /** Kho nhập – xuất – tồn (`?from=&to=&shopId=`). */
+    stock: '/api/reports/stock',
+  },
   platform: {
     login: '/api/platform/auth/login',
     me: '/api/platform/auth/me',

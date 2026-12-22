@@ -30,6 +30,7 @@ import type {
   DiningTable,
   ServiceMode,
   WasteReason,
+  StockReport,
   RecipeTarget,
   DiscountKind,
   MenuCategory,
@@ -37,9 +38,11 @@ import type {
   ReceiptPrint,
   KitchenBoard,
   StockDocKind,
+  ReportFilter,
   StockMovement,
   StockDocDetail,
   StockDocStatus,
+  FoodCostReport,
   DeliveryChannel,
   WithTemporaryPassword,
 } from 'src/types/api';
@@ -710,4 +713,27 @@ export async function completeStockDoc(id: string) {
 export async function cancelStockDoc(id: string, reason: string) {
   const res = await axios.post<StockDocDetail>(endpoints.stockDocs.cancel(id), { reason });
   return res.data;
+}
+
+// ----------------------------------------------------------------------
+// Báo cáo kho + food cost (Chủ quán + Quản lý; Nhân viên bị chặn). `filter = null` thì không gọi.
+
+function reportUrl(url: string, filter: ReportFilter) {
+  return withQuery(url, { from: filter.from, to: filter.to, shopId: filter.shopId });
+}
+
+export function useFoodCostReport(filter: ReportFilter | null) {
+  const { data, isLoading, error, mutate } = useSWR<FoodCostReport>(
+    filter ? reportUrl(endpoints.reports.foodCost, filter) : null,
+    fetcher
+  );
+  return { report: data, isLoading, error, mutate };
+}
+
+export function useStockReport(filter: ReportFilter | null) {
+  const { data, isLoading, error, mutate } = useSWR<StockReport>(
+    filter ? reportUrl(endpoints.reports.stock, filter) : null,
+    fetcher
+  );
+  return { report: data, isLoading, error, mutate };
 }

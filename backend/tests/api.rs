@@ -4352,3 +4352,340 @@ async fn stock_docs_are_isolated() {
     // A vẫn đủ.
     assert_eq!(qty_value(&ctx, &a, &a_shop, &a_milk).await, (100, 1000));
 }
+
+// ----------------------------------------------------------------------
+// Báo cáo kho + food cost (docs/plans/reports.md, T2).
+
+/// Trả đơn bằng chuyển khoản đúng số còn phải trả.
+async fn pay_transfer(ctx: &Ctx, token: &str, order: &Value) -> Value {
+    let (status, paid) = order_action(
+        ctx,
+        token,
+        order,
+        "pay",
+        json!({ "version": order["version"], "payments": [{ "method": "transfer", "amount": order["amountDue"] }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{paid}");
+    paid
+}
+
+/// Tạo + hoàn tất phiếu kho.
+async fn done_doc(ctx: &Ctx, token: &str, shop: &str, body: Value) -> Value {
+    let (status, doc) = new_doc(ctx, token, shop, body).await;
+    assert_eq!(status, StatusCode::OK, "{doc}");
+    let (status, done) = doc_action(ctx, token, &doc, "complete", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    done
+}
+
+async fn report(ctx: &Ctx, token: &str, kind: &str, query: &str) -> (StatusCode, Value) {
+    call(
+        &ctx.app,
+        Method::GET,
+        &format!("/api/reports/{kind}?{query}"),
+        Some(token),
+        None,
+    )
+    .await
+}
+
+async fn today_of(ctx: &Ctx, t: &Tenant) -> chrono::NaiveDate {
+    let mut tx = db::tenant_tx(&ctx.pool, t.id).await.unwrap();
+    let today = sqlx::query_scalar("SELECT business_date(now())")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    today
+}
+
+fn stock_row<'a>(body: &'a Value, shop: &str, ingredient: &str) -> &'a Value {
+    body["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["shopId"] == shop && r["ingredientId"] == ingredient)
+        .unwrap_or_else(|| panic!("thiếu dòng {shop}/{ingredient}: {body}"))
+}
+
+fn qv(row: &Value, column: &str) -> (i64, i64) {
+    (
+        row[column]["quantity"].as_i64().unwrap(),
+        row[column]["value"].as_i64().unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn food_cost_and_stock_reports() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let owner = a.owner_token.clone();
+    let shop1 = first_shop(&ctx, &a).await;
+    let shop2 = new_shop(&ctx, &a, "Quán 2").await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let manager = user_token(&ctx, &a, "quanly", "Manager", vec![&shop1]).await;
+    let staff = user_token(&ctx, &a, "nhanvien", "Staff", vec![&shop1]).await;
+    let milk = new_ingredient(&ctx, &a, "Sữa", "ml").await;
+    let pearl = new_ingredient(&ctx, &a, "Trân châu", "g").await;
+    for (path, lines) in [
+        (
+            format!("/api/variants/{}/recipe", menu.m),
+            json!([{ "ingredientId": milk, "quantity": 100 }]),
+        ),
+        (
+            format!("/api/options/{}/recipe", menu.pearl),
+            json!([{ "ingredientId": pearl, "quantity": 30 }]),
+        ),
+    ] {
+        let (status, body) = owner_call(&ctx, &a, Method::PUT, &path, Some(json!({ "lines": lines }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    // Nhập: sữa 2.000 ml 60.000 đ (30 đ/ml), trân châu 1.000 g 20.000 đ (20 đ/g).
+    receive(&ctx, &owner, &shop1, &milk, 2000, 60000).await;
+    receive(&ctx, &owner, &shop1, &pearl, 1000, 20000).await;
+
+    // Đơn A (quán 1): 2 ly M + trân châu (70.000, có công thức) + 1 ly L (40.000, chưa có công thức); giảm đơn
+    // 10.000 → chia 6.363 + 3.636, dư 1 vào dòng lớn: 6.364 / 3.636 → doanh thu 63.636 + 36.364 = 100.000.
+    // Giá vốn dòng 1: sữa 200 ml = 6.000 + trân châu 60 g = 1.200 → 7.200.
+    let (status, order_a) = open_order(
+        &ctx,
+        &owner,
+        &shop1,
+        json!({ "type": "takeaway", "lines": [
+            { "itemId": menu.item, "variantId": menu.m, "optionIds": [menu.sugar, menu.pearl], "quantity": 2 },
+            { "itemId": menu.item, "variantId": menu.l, "optionIds": [menu.sugar] },
+        ] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order_a}");
+    let (status, order_a) = order_action(
+        &ctx,
+        &owner,
+        &order_a,
+        "discount",
+        json!({ "version": order_a["version"], "kind": "amount", "value": 10000, "reason": "khách quen" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order_a}");
+    assert_eq!(order_a["total"], 100000);
+    pay_transfer(&ctx, &owner, &order_a).await;
+    // Đơn B: trả rồi huỷ hoá đơn → không vào food cost; kho trừ rồi cộng lại (cột bán = 0 cho đơn này).
+    let order_b = takeaway_order(&ctx, &owner, &shop1, &menu).await;
+    let paid_b = pay_transfer(&ctx, &owner, &order_b).await;
+    let (status, _) = order_action(
+        &ctx,
+        &owner,
+        &paid_b,
+        "void",
+        json!({ "version": paid_b["version"], "reason": "Khách trả" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(qty_value(&ctx, &a, &shop1, &milk).await, (1800, 54000));
+    assert_eq!(qty_value(&ctx, &a, &shop1, &pearl).await, (940, 18800));
+
+    // Huỷ sữa 300 ml (đổ) = 9.000; huỷ trân châu 40 g (hết hạn) = 800 rồi huỷ phiếu đó (đảo +800).
+    done_doc(
+        &ctx,
+        &owner,
+        &shop1,
+        json!({ "kind": "waste", "lines": [{ "ingredientId": milk, "inputQuantity": 300, "reason": "spilled" }] }),
+    )
+    .await;
+    let expired = done_doc(
+        &ctx,
+        &owner,
+        &shop1,
+        json!({ "kind": "waste", "lines": [{ "ingredientId": pearl, "inputQuantity": 40, "reason": "expired" }] }),
+    )
+    .await;
+    assert_eq!(expired["lines"][0]["value"], -800);
+    let (status, _) = doc_action(&ctx, &owner, &expired, "cancel", json!({ "reason": "Ghi nhầm" })).await;
+    assert_eq!(status, StatusCode::OK);
+    // Kiểm: sữa thiếu 50 ml (45.000 × 50 / 1.500 = 1.500); trân châu thừa 10 g theo 20.000 đ/kg = 200.
+    done_doc(
+        &ctx,
+        &owner,
+        &shop1,
+        json!({ "kind": "count", "lines": [{ "ingredientId": milk, "counted": 1450 },
+                                          { "ingredientId": pearl, "counted": 950 }] }),
+    )
+    .await;
+    // Chuyển 450 ml sữa sang quán 2: 43.500 × 450 / 1.450 = 13.500.
+    done_doc(
+        &ctx,
+        &owner,
+        &shop1,
+        json!({ "kind": "transfer", "toShopId": shop2, "lines": [{ "ingredientId": milk, "inputQuantity": 450 }] }),
+    )
+    .await;
+    // Đơn C (quán 2): 1 ly M = 30.000, sữa 100 ml = 3.000.
+    let order_c = takeaway_order(&ctx, &owner, &shop2, &menu).await;
+    pay_transfer(&ctx, &owner, &order_c).await;
+
+    let today = today_of(&ctx, &a).await;
+    let q1 = format!("from={today}&to={today}&shopId={shop1}");
+
+    // Food cost quán 1.
+    let (status, fc) = report(&ctx, &manager, "food-cost", &q1).await;
+    assert_eq!(status, StatusCode::OK, "{fc}");
+    let s = &fc["summary"];
+    assert_eq!(s["revenue"], 100000);
+    assert_eq!(s["costedRevenue"], 63636);
+    assert_eq!(s["missingCostRevenue"], 36364);
+    assert_eq!(s["theoreticalCost"], 7200);
+    assert_eq!(s["wasteCost"], 9000);
+    assert_eq!(s["countCost"], 1300);
+    assert_eq!(s["actualCost"], 17500);
+    assert_eq!(s["theoreticalRatio"], 0.1131);
+    assert_eq!(s["actualRatio"], 0.275);
+    assert_eq!(s["grossProfit"], 92800);
+    assert_eq!(s["actualGrossProfit"], 82500);
+    let items = fc["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["itemId"], menu.item.as_str());
+    assert_eq!(items[0]["itemName"], "Trà sữa");
+    assert_eq!(items[0]["quantity"], 3);
+    assert_eq!(items[0]["revenue"], 100000);
+    assert_eq!(items[0]["cost"], 7200);
+    assert_eq!(items[0]["missingCostQuantity"], 1);
+    assert_eq!(items[0]["grossProfit"], 92800);
+
+    // Chủ quán, mọi quán: thêm đơn C.
+    let all = format!("from={today}&to={today}");
+    let (status, fc) = report(&ctx, &owner, "food-cost", &all).await;
+    assert_eq!(status, StatusCode::OK, "{fc}");
+    assert_eq!(fc["summary"]["revenue"], 130000);
+    assert_eq!(fc["summary"]["theoreticalCost"], 10200);
+    assert_eq!(fc["summary"]["actualCost"], 20500);
+    assert_eq!(fc["shopIds"].as_array().unwrap().len(), 2);
+
+    // Kho quán 1: từng cột đúng từng đồng; tồn cuối khớp `shop_stock`.
+    let (status, st) = report(&ctx, &manager, "stock", &q1).await;
+    assert_eq!(status, StatusCode::OK, "{st}");
+    let m1 = stock_row(&st, &shop1, &milk);
+    assert_eq!(m1["ingredientName"], "Sữa");
+    assert_eq!(m1["baseUnit"], "ml");
+    assert_eq!(qv(m1, "opening"), (0, 0));
+    assert_eq!(qv(m1, "receipt"), (2000, 60000));
+    assert_eq!(qv(m1, "sale"), (-200, -6000));
+    assert_eq!(qv(m1, "waste"), (-300, -9000));
+    assert_eq!(qv(m1, "count"), (-50, -1500));
+    assert_eq!(qv(m1, "transferOut"), (-450, -13500));
+    assert_eq!(qv(m1, "transferIn"), (0, 0));
+    assert_eq!(qv(m1, "docReversal"), (0, 0));
+    assert_eq!(qv(m1, "closing"), (1000, 30000));
+    assert_eq!(qv(m1, "closing"), qty_value(&ctx, &a, &shop1, &milk).await);
+    let p1 = stock_row(&st, &shop1, &pearl);
+    assert_eq!(qv(p1, "receipt"), (1000, 20000));
+    assert_eq!(qv(p1, "sale"), (-60, -1200));
+    assert_eq!(qv(p1, "waste"), (-40, -800));
+    assert_eq!(qv(p1, "count"), (10, 200));
+    assert_eq!(qv(p1, "docReversal"), (40, 800));
+    assert_eq!(qv(p1, "closing"), (950, 19000));
+    assert_eq!(qv(p1, "closing"), qty_value(&ctx, &a, &shop1, &pearl).await);
+    assert_eq!(st["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(st["totalValue"]["closing"], 49000);
+    assert_eq!(st["totalValue"]["receipt"], 80000);
+    // Hao hụt theo lý do: phiếu "hết hạn" đã huỷ trong kỳ → 0 → không hiện.
+    assert_eq!(st["wasteByReason"], json!([{ "reason": "spilled", "value": 9000 }]));
+    let variances = st["countVariances"].as_array().unwrap();
+    assert_eq!(variances.len(), 2);
+    let v = |ing: &str| variances.iter().find(|r| r["ingredientId"] == ing).unwrap().clone();
+    assert_eq!(
+        (v(&milk)["quantity"].clone(), v(&milk)["value"].clone()),
+        (json!(-50), json!(-1500))
+    );
+    assert_eq!(
+        (v(&pearl)["quantity"].clone(), v(&pearl)["value"].clone()),
+        (json!(10), json!(200))
+    );
+
+    // Mọi quán: quán 2 nhận chuyển + bán; tồn cuối khớp.
+    let (status, st) = report(&ctx, &owner, "stock", &all).await;
+    assert_eq!(status, StatusCode::OK, "{st}");
+    let m2 = stock_row(&st, &shop2, &milk);
+    assert_eq!(qv(m2, "transferIn"), (450, 13500));
+    assert_eq!(qv(m2, "sale"), (-100, -3000));
+    assert_eq!(qv(m2, "closing"), (350, 10500));
+    assert_eq!(qv(m2, "closing"), qty_value(&ctx, &a, &shop2, &milk).await);
+    assert_eq!(st["totalValue"]["closing"], 59500);
+    assert_eq!(st["totalValue"]["transferIn"], 13500);
+
+    // Kỳ sau (ngày mai): mọi thứ thành tồn đầu kỳ, không có biến động trong kỳ.
+    let tomorrow = today.succ_opt().unwrap();
+    let (status, st) = report(
+        &ctx,
+        &owner,
+        "stock",
+        &format!("from={tomorrow}&to={tomorrow}&shopId={shop1}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{st}");
+    let m1 = stock_row(&st, &shop1, &milk);
+    assert_eq!(qv(m1, "opening"), (1000, 30000));
+    assert_eq!(qv(m1, "receipt"), (0, 0));
+    assert_eq!(qv(m1, "closing"), (1000, 30000));
+    assert_eq!(st["wasteByReason"], json!([]));
+    let (_, fc) = report(&ctx, &owner, "food-cost", &format!("from={tomorrow}&to={tomorrow}")).await;
+    assert_eq!(fc["summary"]["revenue"], 0);
+    assert!(fc["summary"]["theoreticalRatio"].is_null());
+    // Kỳ trước hôm nay: chưa có gì.
+    let yesterday = today.pred_opt().unwrap();
+    let (_, st) = report(&ctx, &owner, "stock", &format!("from={yesterday}&to={yesterday}")).await;
+    assert_eq!(st["rows"], json!([]));
+
+    // Quyền: Nhân viên bị chặn; Quản lý không xem quán không được gán (404), mặc định chỉ quán được gán.
+    for kind in ["food-cost", "stock"] {
+        let (status, _) = report(&ctx, &staff, kind, &q1).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{kind}");
+        let (status, _) = report(&ctx, &manager, kind, &format!("from={today}&to={today}&shopId={shop2}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{kind}");
+        let (status, _) = report(&ctx, &owner, kind, &format!("from={today}&to={yesterday}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}");
+        let far = today - chrono::Days::new(366);
+        let (status, _) = report(&ctx, &owner, kind, &format!("from={far}&to={today}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}");
+        let (status, _) = report(&ctx, &owner, kind, "shopId=abc").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}");
+    }
+    let (_, fc) = report(&ctx, &manager, "food-cost", &format!("from={today}&to={today}&shopId=")).await;
+    assert_eq!(fc["summary"]["revenue"], 100000);
+    assert_eq!(fc["shopIds"], json!([shop1]));
+    let (_, st) = report(&ctx, &manager, "stock", &format!("from={today}&to={today}")).await;
+    assert!(st["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["shopId"] == shop1.as_str()));
+    // Không truyền kỳ: mặc định hôm nay.
+    let (status, st) = report(&ctx, &manager, "stock", "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(st["from"], today.to_string());
+}
+
+#[tokio::test]
+async fn stock_reports_are_isolated() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let b = new_tenant(&ctx).await;
+    let a_shop = first_shop(&ctx, &a).await;
+    let a_milk = new_ingredient(&ctx, &a, "Sữa", "ml").await;
+    receive(&ctx, &a.owner_token, &a_shop, &a_milk, 100, 1000).await;
+
+    // B không xem được quán của A (404) và báo cáo của B không có dữ liệu A.
+    for kind in ["food-cost", "stock"] {
+        let (status, _) = report(&ctx, &b.owner_token, kind, &format!("shopId={a_shop}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{kind}");
+    }
+    let (status, st) = report(&ctx, &b.owner_token, "stock", "").await;
+    assert_eq!(status, StatusCode::OK, "{st}");
+    assert_eq!(st["rows"], json!([]));
+    assert_eq!(st["totalValue"]["receipt"], 0);
+    let (_, fc) = report(&ctx, &b.owner_token, "food-cost", "").await;
+    assert_eq!(fc["summary"]["revenue"], 0);
+    // A vẫn thấy đủ.
+    let (_, st) = report(&ctx, &a.owner_token, "stock", "").await;
+    assert_eq!(qv(stock_row(&st, &a_shop, &a_milk), "closing"), (100, 1000));
+}

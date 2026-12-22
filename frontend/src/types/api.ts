@@ -709,3 +709,110 @@ export type StockDoc = {
 
 /** Một phiếu (GET / POST / PATCH /api/stock-docs/...): kèm dòng. */
 export type StockDocDetail = StockDoc & { lines: StockDocLine[] };
+
+// ----------------------------------------------------------------------
+// Báo cáo kho + food cost (GET /api/reports/food-cost, /api/reports/stock). Tiền: đồng; số lượng: đơn vị gốc.
+
+/** Lọc chung của báo cáo: ngày kinh doanh `yyyy-mm-dd` (cả hai đầu, ≤ 366 ngày); `shopId` trống = mọi quán được xem. */
+export type ReportFilter = {
+  from: string;
+  to: string;
+  shopId?: string | null;
+};
+
+export type FoodCostSummary = {
+  /** Doanh thu món sau chia giảm giá đơn (= Σ `total` đơn đã thanh toán). */
+  revenue: number;
+  /** Doanh thu của các dòng đã có giá vốn (mẫu số của tỷ lệ). */
+  costedRevenue: number;
+  /** Doanh thu của dòng chưa có giá vốn (chưa có công thức lúc bán / nguyên liệu chưa có giá). */
+  missingCostRevenue: number;
+  /** Giá vốn theo công thức. */
+  theoreticalCost: number;
+  /** Huỷ hàng trong kỳ (dương = mất), đã trừ phiếu huỷ bị huỷ. */
+  wasteCost: number;
+  /** Chênh lệch kiểm (dương = thiếu, âm = thừa). */
+  countCost: number;
+  /** `theoreticalCost + wasteCost + countCost`. */
+  actualCost: number;
+  /** Tỷ lệ (0,1131 = 11,31 %) trên `costedRevenue`; `null` khi chưa có doanh thu có giá vốn. */
+  theoreticalRatio: number | null;
+  actualRatio: number | null;
+  /** Doanh thu − giá vốn công thức. */
+  grossProfit: number;
+  /** Doanh thu − giá vốn thực tế. */
+  actualGrossProfit: number;
+};
+
+export type FoodCostItem = {
+  itemId: string;
+  itemName: string;
+  quantity: number;
+  revenue: number;
+  costedRevenue: number;
+  cost: number;
+  /** > 0: món có phần bán ra chưa có giá vốn (gắn cờ, không tính vào tỷ lệ). */
+  missingCostQuantity: number;
+  costRatio: number | null;
+  /** `revenue − cost`. */
+  grossProfit: number;
+};
+
+export type FoodCostReport = {
+  from: string;
+  to: string;
+  /** Quán đã tính (theo quyền người xem). */
+  shopIds: string[];
+  summary: FoodCostSummary;
+  /** Xếp doanh thu giảm dần. */
+  items: FoodCostItem[];
+};
+
+export type QtyValue = { quantity: number; value: number };
+
+/** Mỗi cột là tổng có dấu (xuất là số âm); `closing = opening + Σ các cột`. */
+export type StockFlow = {
+  opening: QtyValue;
+  receipt: QtyValue;
+  transferIn: QtyValue;
+  /** Bán + huỷ hoá đơn cộng lại. */
+  sale: QtyValue;
+  waste: QtyValue;
+  count: QtyValue;
+  transferOut: QtyValue;
+  /** Huỷ phiếu đã hoàn tất. */
+  docReversal: QtyValue;
+  closing: QtyValue;
+};
+
+export type StockReportRow = StockFlow & {
+  shopId: string;
+  shopName: string;
+  ingredientId: string;
+  ingredientName: string;
+  baseUnit: BaseUnit;
+};
+
+/** Tổng giá trị (đồng) từng cột của mọi dòng. */
+export type StockFlowValues = { [K in keyof StockFlow]: number };
+
+export type StockReport = {
+  from: string;
+  to: string;
+  shopIds: string[];
+  /** Theo tên quán rồi tên nguyên liệu; bỏ dòng mọi cột bằng 0. */
+  rows: StockReportRow[];
+  totalValue: StockFlowValues;
+  /** Giá trị huỷ theo lý do (dương = mất), bỏ lý do bằng 0. */
+  wasteByReason: { reason: WasteReason; value: number }[];
+  /** Chênh lệch kiểm theo (quán, nguyên liệu): dương = thừa, âm = thiếu. */
+  countVariances: {
+    shopId: string;
+    shopName: string;
+    ingredientId: string;
+    ingredientName: string;
+    baseUnit: BaseUnit;
+    quantity: number;
+    value: number;
+  }[];
+};
