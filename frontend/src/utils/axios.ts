@@ -175,12 +175,6 @@ export const endpoints = {
     /** `{ stationId }`: xong mọi món chờ của đơn ở trạm. */
     orderDone: (id: string) => `/api/orders/${id}/done`,
   },
-  reports: {
-    /** Food cost (`?from=&to=&shopId=`). */
-    foodCost: '/api/reports/food-cost',
-    /** Kho nhập – xuất – tồn (`?from=&to=&shopId=`). */
-    stock: '/api/reports/stock',
-  },
   platform: {
     login: '/api/platform/auth/login',
     me: '/api/platform/auth/me',
@@ -190,5 +184,20 @@ export const endpoints = {
     tenantUsers: (id: string) => `/api/platform/tenants/${id}/users`,
     resetUserPassword: (tenantId: string, userId: string) =>
       `/api/platform/tenants/${tenantId}/users/${userId}/reset-password`,
+  },
+  /** Báo cáo bán hàng + kho (Quản lý trở lên): `?from=&to=` ngày kinh doanh (≤ 366 ngày), `shopId` bỏ trống = mọi quán. */
+  reports: {
+    summary: '/api/reports/summary',
+    /** Thêm `granularity=day|hour`. */
+    timeline: '/api/reports/timeline',
+    channels: '/api/reports/channels',
+    payments: '/api/reports/payments',
+    /** Thêm `groupBy=item|variant|category`. */
+    items: '/api/reports/items',
+    losses: '/api/reports/losses',
+    /** Food cost. */
+    foodCost: '/api/reports/food-cost',
+    /** Kho nhập – xuất – tồn. */
+    stock: '/api/reports/stock',
   },
 };

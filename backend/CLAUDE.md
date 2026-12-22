@@ -7,12 +7,12 @@ Nạp khi Claude làm việc trong `backend/`. Bất biến ở `../CLAUDE.md` m
 |---|---|
 | `src/db.rs` | `tenant_tx` / `set_tenant` (RLS), `ensure_rls_enforced`, seed tài khoản nền tảng |
 | `src/auth.rs` | JWT (`aud` tenant / platform), extractor `SessionUser` / `CurrentUser` / `PlatformSession` / `PlatformUser` |
-| `src/routes/` | `auth` (cửa hàng), `users`, `shops` (+ `require_shop`: quyền theo quán; cấu hình quán), `stations` (trạm), `tenant` (cài đặt cửa hàng), `menu`, `tables`, `orders` (đơn hàng), `payments` (thanh toán, ca thu ngân, lịch sử hoá đơn), `kitchen`, `ingredients` (nguyên liệu + đơn vị nhập, nhà cung cấp), `recipes` (công thức theo size / tuỳ chọn), `stock` (tồn, thẻ kho, mức tối thiểu; `Ledger` khoá + ghi sổ kho, trừ / đảo kho theo đơn), `stock_docs` (phiếu kho nhập / huỷ / kiểm / chuyển), `reports_stock` (báo cáo food cost, kho nhập – xuất – tồn), `audit_log`, `platform`; ghép router + phục vụ frontend tĩnh ở `mod.rs` |
+| `src/routes/` | `auth` (cửa hàng), `users`, `shops` (+ `require_shop`: quyền theo quán; cấu hình quán), `stations` (trạm), `tenant` (cài đặt cửa hàng), `menu`, `tables`, `orders` (đơn hàng), `payments` (thanh toán, ca thu ngân, lịch sử hoá đơn), `kitchen`, `ingredients` (nguyên liệu + đơn vị nhập, nhà cung cấp), `recipes` (công thức theo size / tuỳ chọn), `stock` (tồn, thẻ kho, mức tối thiểu; `Ledger` khoá + ghi sổ kho, trừ / đảo kho theo đơn), `stock_docs` (phiếu kho nhập / huỷ / kiểm / chuyển), `reports` (báo cáo bán hàng), `reports_stock` (báo cáo food cost, kho nhập – xuất – tồn), `audit_log`, `platform`; ghép router + phục vụ frontend tĩnh ở `mod.rs` |
 | `src/audit.rs` | `Entry`, `record` (cùng transaction), `diff` không bao giờ chứa bí mật |
 | `src/validate.rs` | Chuẩn hoá đầu vào (hàm thuần, có unit test) |
 | `src/pricing.rs` | Tính tiền đơn, mã đơn (hàm thuần, có unit test) |
+| `src/reports.rs` | Báo cáo: kỳ (≤ 366 ngày, kỳ trước), quyền + phạm vi quán (`scope`), chia giảm giá đơn, so sánh kỳ (hàm thuần, có unit test), công thức kho + food cost ở cuối file (T2, `docs/plans/reports.md` mục 9); route ở `routes/reports.rs` (bán hàng), `routes/reports_stock.rs` (kho) |
 | `src/stock.rs` | Giá vốn kho (nhập / xuất / kiểm / đảo, tồn âm), mã phiếu, lượng dùng theo công thức (hàm thuần, có unit test) |
-| `src/reports.rs` | Công thức báo cáo (hàm thuần, có unit test): cuối file là phần kho + food cost (T2, `docs/plans/reports.md` mục 8) |
 | `src/config.rs` | `appsettings.json` (+ `appsettings.{APP_ENVIRONMENT}.json`), env ghi đè với `__` thay `:` |
 | `migrations/` | Migration sqlx, tự chạy khi khởi động (`Database__RunMigrations=false` để tắt) |
 | `tests/api.rs` | Test tích hợp qua router với Postgres thật: cách ly tenant, quyền, khoá cửa hàng |

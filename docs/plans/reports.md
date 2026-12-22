@@ -70,14 +70,59 @@ cáo; mỗi tab: thẻ số tổng + biểu đồ (`@mui/x-charts`) + bảng chi
 15. **Gộp mọi quán**: có thêm bảng tách theo từng quán ở Tổng quan? ➡️ **Có**.
 16. **Chia việc** (T1 ∥ T2) → T3 → T4 như mục 6? ➡️ **Đồng ý**.
 
-## 8. Chi tiết T2 đã làm (backend kho + food cost, cho T4 dựa vào)
+## 8. Chi tiết T1 đã làm (`src/reports.rs`, `routes/reports.rs`, không migration)
+**Hàm chung cho T2** (`crate::reports`, đều `pub`): `ReportQuery` (`from`, `to`, `shopId`, `granularity`, `groupBy` —
+một struct cho mọi route để tránh `serde(flatten)` với query), `Period` (`parse`, `days`, `previous`),
+`MAX_RANGE_DAYS = 366`, `Scope { period, previous, shop_ids }` + `scope(tx, current, query)` (chặn Nhân viên 403, kiểm
+kỳ 400, `shopId` có → `require_shop(Manage)`; trống → Chủ quán mọi quán / Quản lý quán được gán, sắp theo tên),
+`change_percent`, `average`, `allocate_discount`. Route dùng `scope.shop_ids` với `shop_id = ANY($1)`, kỳ với
+`business_date(...) BETWEEN $2 AND $3`. `routes::shops` đổi thành `pub(crate)` để `reports.rs` gọi `require_shop`.
+
+Điểm tự chốt:
+- Kỳ thiếu `from` / `to`, `from > to`, > 366 ngày, `granularity` / `groupBy` sai → 400 (thông điệp tiếng Việt).
+- Huỷ đơn chưa trả tính theo ngày kinh doanh của `closed_at`; huỷ hoá đơn theo ngày của `paid_at` (huỷ chỉ được trong
+  ngày đó). Người huỷ hoá đơn lấy từ nhật ký `order.void`; người giảm giá từ `order.discount` gần nhất của dòng / đơn.
+- Món: tên theo thực đơn **hiện tại** (đổi tên không tách dòng). Món huỷ: theo ngày của `voided_at`, mọi trạng thái đơn.
+- Danh sách chống thất thoát trả đủ, chưa phân trang (Q8: tính mỗi lần xem).
+
+**Shape JSON** (tiền: số nguyên đồng; ngày `yyyy-mm-dd`; giờ ISO UTC; kiểu TS ở `frontend/src/types/api.ts` mục "Báo cáo"):
+```
+GET /api/reports/summary  → ReportSummary
+{ from, to, revenue, orders, averageOrder, grossSales, lineDiscount, orderDiscount, discount,
+  cancelledOrders, cancelledAmount, voidedOrders, voidedAmount,
+  previous: { from, to, revenue, orders, averageOrder },
+  revenueChange, ordersChange, averageOrderChange,          // % 1 chữ số, kỳ trước 0 → null
+  byShop: [{ shopId, shopCode, shopName, revenue, orders, averageOrder, grossSales, lineDiscount, orderDiscount,
+             cancelledOrders, cancelledAmount, voidedOrders, voidedAmount }] }   // mọi quán trong phạm vi
+GET /api/reports/timeline?granularity=day|hour (mặc định day) → { granularity, points: [{ date, hour, revenue, orders }] }
+    // day: đủ mọi ngày của kỳ, hour = null; hour: đủ 0–23 (giờ địa phương lúc trả, cộng dồn), date = null
+GET /api/reports/channels → { rows: [{ type, channel, orders, revenue, discount }] }   // type rồi kênh; chỉ nhóm có đơn
+GET /api/reports/payments → { rows: [{ method, payments, paid, refunded, net }] }      // luôn cash, transfer, delivery_app
+GET /api/reports/items?groupBy=item|variant|category (mặc định item) → { groupBy, rows: [{ key, itemId, itemName,
+    variantId, variantName, categoryId, categoryName, quantity, grossSales, lineDiscount, orderDiscount, revenue }] }
+    // category: itemId / itemName null; chỉ variant có variantId / variantName; xếp doanh thu giảm dần
+GET /api/reports/losses → { voidedLines, cancelledOrders, discounts, reprints, shifts, byUser }
+    voidedLines:     [{ orderId, orderCode, shopId, shopName, itemName, variantName, quantity, amount, reason, userId, userName, at }]
+    cancelledOrders: [{ orderId, orderCode, shopId, shopName, status: cancelled|voided, total, reason, userId, userName, at }]
+    discounts:       [{ orderId, orderCode, shopId, shopName, target: line|order, itemName, kind, value, amount, reason,
+                        userId, userName, at /* lúc trả */ }]
+    reprints:        [{ orderId, orderCode, shopId, shopName, userId, userName, at }]
+    shifts:          [{ shiftId, shopId, shopName, openedByName, openedAt, userId, userName /* người chốt */, closedAt,
+                        expectedCash, countedCash, difference, note }]
+    byUser:          [{ userId, userName, voidedLines, voidedLinesAmount, cancelledOrders, cancelledAmount, discounts,
+                        discountAmount, reprints, shifts, shiftDifference }]   // userId null (không rõ) xếp cuối
+```
+Bất biến kiểm trong test: `grossSales − discount = revenue`; Σ `payments.net` = Σ `items.revenue` = `revenue`.
+Frontend: `endpoints.reports.*`, hook `useReportSummary / Timeline / Channels / Payments / Items / Losses(filter, …)`
+(`filter = null` thì không gọi — dùng cho Nhân viên).
+
+## 9. Chi tiết T2 đã làm (backend kho + food cost, cho T4 dựa vào)
 - **Không migration, không dependency.** Route ở `backend/src/routes/reports_stock.rs`; công thức thuần ở cuối
   `backend/src/reports.rs` (mục "Kho + food cost (T2)"): `stock_flows`, `stock_flow_values`, `food_cost_items`,
   `food_cost_summary`, `cost_ratio` (unit test `reports::stock_tests`).
-- **Phần chung tạm (thay khi gộp với T1)**: trong `reports_stock.rs` có `ReportQuery` (`from`, `to` mặc định hôm nay;
-  `shopId` chuỗi, rỗng = mọi quán), `check_report_period` (≤ 366 ngày, `from ≤ to` → 400), `report_scope`
-  (Nhân viên → 403; `shopId` → `require_shop(Work)`, Quản lý chưa gán → 404; trống → `visible_shops`), và
-  `split_order_discount` (Q6). Khi gộp T1 + T2: xoá bốn thứ này, gọi hàm chung của T1 (cùng luật); giữ test của T1.
+- **Phần chung**: đã gộp với T1 — kỳ, quyền, phạm vi quán dùng `reports::scope` (kỳ bắt buộc `from` + `to`;
+  `shopId` rỗng / sai → 400 nên frontend bỏ tham số khi chọn "mọi quán"), chia giảm giá đơn dùng
+  `reports::allocate_discount`. Bản tạm của T2 (`report_scope`, `split_order_discount`) đã xoá.
 - **Food cost** — quyết định tự đưa ra:
   - Giá vốn công thức **gán theo đơn**: `−Σ value_delta (sale + sale_reversal)` của dòng món thuộc đơn `paid` có
     ngày kinh doanh `paid_at` trong kỳ (không theo thời điểm biến động) → khớp đúng doanh thu. Đơn `voided` không tính
