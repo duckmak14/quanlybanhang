@@ -1,6 +1,6 @@
 # Plan: Giai đoạn 6a — Báo cáo bán hàng + kho
 
-Trạng thái: **chờ duyệt**. Nhánh `feat/reports` (tách từ `main` @ `33ca05f`). Thuộc lộ trình [`fnb.md`](fnb.md).
+Trạng thái: **đã duyệt** (mặc định Q1–Q16). Nhánh `feat/reports` (tách từ `main` @ `33ca05f`). Thuộc lộ trình [`fnb.md`](fnb.md).
 Mức **Vừa → coi như Lớn** vì thêm dependency và đọc dữ liệu tiền / giá vốn nhiều quán. **Không migration**, nên chạy
 song song được với Giai đoạn 4 (nhân sự). 6b (báo cáo nhân sự, lương) làm sau Giai đoạn 4–5.
 
