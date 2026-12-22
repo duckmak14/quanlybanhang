@@ -1,5 +1,6 @@
 mod audit_log;
 mod auth;
+mod employees;
 mod ingredients;
 mod kitchen;
 mod menu;
@@ -14,6 +15,7 @@ mod stock_docs;
 mod tables;
 mod tenant;
 mod users;
+mod work_shifts;
 
 use crate::error::AppError;
 use crate::state::AppState;
@@ -115,6 +117,28 @@ fn api() -> Router<AppState> {
         )
         .route("/stock-docs/{id}/complete", post(stock_docs::complete))
         .route("/stock-docs/{id}/cancel", post(stock_docs::cancel))
+        // Nhân sự: hồ sơ, phép năm, ca mẫu, lịch làm (docs/plans/hr.md).
+        .route("/employees", get(employees::list))
+        .route("/employees/{id}", get(employees::get_one).patch(employees::update))
+        .route(
+            "/employees/{id}/leave-allowance/{year}",
+            put(employees::put_leave_allowance),
+        )
+        .route("/me/profile", patch(employees::update_me))
+        .route(
+            "/shops/{id}/shift-templates",
+            get(work_shifts::list_templates).post(work_shifts::create_template),
+        )
+        .route("/shift-templates/{id}", patch(work_shifts::update_template))
+        .route(
+            "/shops/{id}/work-shifts",
+            get(work_shifts::list_shifts).post(work_shifts::create_shift),
+        )
+        .route("/shops/{id}/work-shifts/copy-week", post(work_shifts::copy_week))
+        .route(
+            "/work-shifts/{id}",
+            patch(work_shifts::update_shift).delete(work_shifts::delete_shift),
+        )
         .route("/audit-log", get(audit_log::list))
         // Nền tảng.
         .route("/platform/auth/login", post(platform::login))

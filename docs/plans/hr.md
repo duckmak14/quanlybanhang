@@ -105,3 +105,63 @@ T1 → (T2 ∥ T3) → T4. Chỉ T1 tạo migration.
 31. **Ca đã có lượt chấm** thì không xoá, chỉ sửa giờ (công tính lại)? ➡️ **Đồng ý**.
 32. **Nhiều IP mỗi quán** (tối đa 5, cho quán có 2 đường mạng)? ➡️ **Đồng ý**.
 33. **Chia việc** T1 → (T2 ∥ T3) → T4 như mục 7? ➡️ **Đồng ý**.
+
+## 9. Chi tiết T1 đã làm (quyết định tự đưa ra, cho T2 / T3 dựa vào)
+- **Migration** `20261223000000_hr.sql`: đủ mục 2 (3 cột `tenants`, `shops.allowed_ips`, 6 bảng), RLS ENABLE + FORCE +
+  `tenant_isolation`, khoá duy nhất / khoá ngoại kèm `tenant_id`. Không bổ sung dữ liệu cũ: chưa có dòng hồ sơ = mọi
+  trường trống (app upsert). Đã chạy trên `qlbh_test` (có dữ liệu Giai đoạn 3a) và trên schema trống tạm (chạy đủ 7
+  migration từ đầu trong transaction rồi rollback — role `qlbh` không có CREATEDB).
+- **Đường dẫn lịch làm đổi so với mục 4**: `GET /api/shops/{id}/shifts` **đã là** danh sách ca thu ngân, nên lịch làm
+  dùng `/api/shops/{id}/work-shifts` (`GET ?from&to`, `POST`), `/api/shops/{id}/work-shifts/copy-week`,
+  `PATCH/DELETE /api/work-shifts/{id}`. Bảng vẫn tên `shifts`.
+- **Ràng buộc DB T2 phải theo**:
+  - `attendances`: `unscheduled = (shift_id IS NULL)` (ngoài lịch ⇔ không gắn ca); `approved_by/at` đi cặp và chỉ khi
+    `unscheduled`; `voided_by/at/void_reason` đủ cả ba hoặc không; `check_out_at > check_in_at`; thêm cột
+    **`created_by` NOT NULL** (chính người chấm, hoặc Quản lý thêm tay). FK `(tenant_id, shop_id, user_id, shift_id)`
+    → `shifts`: lượt chỉ gắn ca **cùng quán, cùng người**, và ca có lượt (kể cả đã huỷ) không xoá / đổi người được.
+    Chỉ mục duy nhất một phần: `ux_attendances_open (tenant_id, user_id) WHERE check_out_at IS NULL AND voided_at IS
+    NULL` (bắt lỗi trùng → 409), `ux_attendances_shift (tenant_id, shift_id) WHERE shift_id IS NOT NULL AND voided_at IS
+    NULL`. `overtime_minutes` 0–1440; `check_in_ip` / `check_out_ip` ≤ 45 ký tự.
+  - `leave_requests`: `half` chỉ khi một ngày; `days` > 0, bước 0,5; `annual`: `annual_days + unpaid_days = days`,
+    `unpaid`: `unpaid_days = days`, `sick`: cả hai = 0. `decided_by/at` NULL ⇔ `pending` (rút / duyệt / từ chối / huỷ
+    đều ghi người + giờ làm gần nhất — người duyệt cũ còn trong nhật ký); `cancelled` bắt buộc `decision_note`.
+  - `shifts.leave_request_id`: FK `(tenant_id, user_id, leave_request_id)` → đơn của **chính người đó**. Lịch T1 chặn
+    đổi người của ca đang đánh dấu nghỉ. NUMERIC đọc / ghi qua `::float8` (sqlx không bật kiểu decimal).
+  - Sửa giờ ca (`PATCH /work-shifts/{id}`) **chưa** tính lại `late/early/worked_minutes` của lượt chấm gắn ca (T1 chưa có
+    `timesheet.rs`): T2 cần gọi tính lại trong `work_shifts::update_shift` khi ca `hasAttendance`.
+- **Quyền hồ sơ (Q4)**: trường nhạy cảm (`idNumber`, `bankBin`, `bankAccountNo`, `bankAccountName`) gom trong
+  `sensitive`, **chỉ Chủ quán** nhận được (kể cả Nhân viên xem hồ sơ chính mình cũng `null` — đọc sát Q4).
+  `GET /api/employees`: Chủ quán mọi tài khoản; Quản lý chính mình + người có chung ít nhất một quán được gán (không thấy
+  Chủ quán); Nhân viên chỉ mình. Không được xem → 404. `PATCH /api/employees/{id}` chỉ Chủ quán (Quản lý chỉ xem).
+  `PATCH /api/me/profile` `{phone, address, emergencyName, emergencyPhone}` (SĐT ghi vào `users.phone`); trường khác
+  gửi kèm bị bỏ qua. Quy ước PATCH: thiếu / `null` giữ nguyên, chuỗi rỗng xoá. Kiểm: CCCD 12 số (CMND 9), BIN 6 số,
+  STK 4–19, cần cả BIN + STK, ngày nghỉ việc ≥ ngày vào, giới tính `male|female|other`, ghi chú ≤ 500.
+- **Phép năm**: `PUT /api/employees/{userId}/leave-allowance/{year}` `{days: number | null}` (0–366, bước 0,5; `null` xoá
+  số riêng). Trả `{userId, year, days, custom}`. Chi tiết hồ sơ có `leaveAllowance` của năm hiện tại (múi giờ cửa hàng).
+- **Cài đặt**: `PATCH /api/tenant` thêm `lateGraceMinutes` (0–60), `earlyCheckinMinutes` (0–240), `defaultLeaveDays`
+  (0–60, bước 0,5), vẫn chỉ Chủ quán; `Tenant` (cả `/auth/me`) có 3 trường này. `PATCH /api/shops/{id}` thêm
+  `allowedIps` (thay cả danh sách, ≤ 5, IPv4 / IPv6, chuẩn hoá + bỏ trùng), vẫn **chỉ Chủ quán** như các trường quán khác.
+- **Ca mẫu**: `name` ≤ 50 (duy nhất trong quán, không phân biệt hoa thường → 409), `startTime` / `endTime` `HH:MM`,
+  **bằng nhau bị chặn** (không có ca 24 giờ), `breakMinutes` 0–240 và ngắn hơn ca. Không xoá, chỉ `active: false`.
+- **Lịch**: xem `ShopAccess::Work` (Nhân viên thấy cả quán, Q15), khoảng ngày bắt buộc, ≤ 62 ngày. Xếp ca:
+  `{userId, workDate, templateId?}` lấy giờ / nghỉ / tên ca mẫu (đang dùng, cùng quán), hoặc `startTime` + `endTime`
+  (+ `breakMinutes`, `name`). Người không gán quán (Chủ quán: mọi quán) / đã khoá → 400; trùng giờ cùng người mọi quán
+  → 409 (khoá dòng `users` trước khi kiểm; có test hai request song song). PATCH đổi được người, ngày, giờ, nghỉ, tên
+  (giữ `templateId`); ca có lượt chấm (kể cả đã huỷ) → chỉ giờ (đổi người / ngày 409, xoá 409).
+  **Chép tuần** `{fromWeek, toWeek}` (đều là thứ Hai, khác nhau): chép cùng người, cùng giờ địa phương, không chép đánh
+  dấu nghỉ; ca không xếp được (trùng giờ, không còn gán quán, đã khoá) bỏ qua, trả `{created, skipped[{userId,
+  userName, workDate, name, reason}]}`.
+- **Nhật ký**: `employee.update` (`targetType = employee`; trường nhạy cảm chỉ `"đã đổi"`), `leave_allowance.update`
+  (`changes.days`/`custom`, nhãn "Tên · năm"), `shift_template.create|update`, `shift.create|update|delete`
+  (nhãn "Tên · ngày · ca"), `shift.copy_week` (`targetType = shop`, `fromWeek`, `toWeek`, `created`, `skipped`),
+  `tenant.update_settings` / `shop.update` như cũ. Chưa thêm nhãn tiếng Việt ở `sections/audit/labels.ts` (T3).
+- **Frontend cho T3** (chưa có màn hình): kiểu `Gender` (+ `GENDER_LABELS`), `Employee`, `EmployeeSensitive`,
+  `EmployeeDetail`, `LeaveAllowance`, `ShiftTemplate`, `WorkShift`, `SkippedShift`, `CopyWeekResult`; `Tenant` +3 trường,
+  `Shop.allowedIps`. `endpoints.employees.{list, details, leaveAllowance}`, `endpoints.me.profile`,
+  `endpoints.shiftTemplates.{list, details}`, `endpoints.workShifts.{list, details, copyWeek}`. Hook / hàm:
+  `useEmployees`, `useEmployee(id)`, `updateEmployee`, `updateMyProfile`, `setLeaveAllowance`, `useShiftTemplates(shopId)`,
+  `createShiftTemplate`, `updateShiftTemplate`, `useWorkShifts(shopId, {from, to} | null)`, `createWorkShift`,
+  `updateWorkShift`, `deleteWorkShift`, `copyWorkWeek`; `updateTenantSettings` nhận `Partial<TenantSettingsInput>`,
+  `ShopInput.allowedIps?`.
+- Test tích hợp mới: `hr_tables_are_isolated`, `employee_profiles_hide_sensitive_fields`,
+  `work_shifts_templates_overlap_and_copy_week`; helper `me_id`, `seed_attendance`, `new_work_shift`.

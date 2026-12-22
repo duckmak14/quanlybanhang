@@ -166,6 +166,28 @@ export const endpoints = {
     /** Danh sách ca (`?from=&to=`), Quản lý trở lên. */
     list: (shopId: string) => `/api/shops/${shopId}/shifts`,
   },
+  /** Hồ sơ nhân sự (server lọc trường nhạy cảm theo vai trò); phép năm (Chủ quán). */
+  employees: {
+    list: '/api/employees',
+    details: (userId: string) => `/api/employees/${userId}`,
+    leaveAllowance: (userId: string, year: number) =>
+      `/api/employees/${userId}/leave-allowance/${year}`,
+  },
+  me: {
+    /** Tự sửa SĐT, địa chỉ, liên hệ khẩn cấp. */
+    profile: '/api/me/profile',
+  },
+  shiftTemplates: {
+    list: (shopId: string) => `/api/shops/${shopId}/shift-templates`,
+    details: (id: string) => `/api/shift-templates/${id}`,
+  },
+  /** Lịch làm (khác `shifts` — ca thu ngân). */
+  workShifts: {
+    /** Lịch (`?from=&to=` ngày bắt đầu ca) / xếp ca. */
+    list: (shopId: string) => `/api/shops/${shopId}/work-shifts`,
+    details: (id: string) => `/api/work-shifts/${id}`,
+    copyWeek: (shopId: string) => `/api/shops/${shopId}/work-shifts/copy-week`,
+  },
   kitchen: {
     /** Món chờ + vừa xong của trạm ở quán. */
     board: (shopId: string, stationId: string) =>

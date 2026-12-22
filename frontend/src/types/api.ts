@@ -38,6 +38,12 @@ export type Tenant = {
   timezone: string;
   /** Mốc đổi ngày làm việc (giờ địa phương, 0–12): trước giờ này vẫn tính là ngày hôm trước. */
   dayStartHour: number;
+  /** Du di muộn / về sớm (phút). */
+  lateGraceMinutes: number;
+  /** Được chấm vào sớm tối đa trước giờ ca (phút). */
+  earlyCheckinMinutes: number;
+  /** Phép năm mặc định (ngày, bước 0,5). */
+  defaultLeaveDays: number;
 };
 
 export type ShopRef = { id: string; name: string };
@@ -63,6 +69,8 @@ export type Shop = ShopRef & {
   bankAccountNo: string | null;
   bankAccountName: string | null;
   serviceMode: ServiceMode;
+  /** IP công cộng của quán (tối đa 5) để đánh dấu chấm công "ngoài quán"; rỗng = không kiểm. */
+  allowedIps: string[];
   createdAt: string;
 };
 
@@ -709,3 +717,107 @@ export type StockDoc = {
 
 /** Một phiếu (GET / POST / PATCH /api/stock-docs/...): kèm dòng. */
 export type StockDocDetail = StockDoc & { lines: StockDocLine[] };
+
+// ----------------------------------------------------------------------
+// Nhân sự 4a (docs/plans/hr.md): hồ sơ, phép năm, ca mẫu, lịch làm.
+
+export type Gender = 'male' | 'female' | 'other';
+
+export const GENDER_LABELS: Record<Gender, string> = {
+  male: 'Nam',
+  female: 'Nữ',
+  other: 'Khác',
+};
+
+/** CCCD + tài khoản ngân hàng: chỉ Chủ quán nhận được (server lọc). */
+export type EmployeeSensitive = {
+  idNumber: string | null;
+  bankBin: string | null;
+  bankAccountNo: string | null;
+  bankAccountName: string | null;
+};
+
+/**
+ * Hồ sơ nhân viên (GET /api/employees). Chủ quán: mọi người; Quản lý: chính mình + người cùng quán; Nhân viên: chính
+ * mình. Ngày dạng `yyyy-mm-dd`.
+ */
+export type Employee = {
+  userId: string;
+  username: string;
+  displayName: string;
+  email: string | null;
+  phone: string | null;
+  role: UserRole;
+  disabledAt: string | null;
+  /** Quán được gán (Chủ quán: rỗng, làm mọi quán). */
+  shopIds: string[];
+  birthDate: string | null;
+  gender: Gender | null;
+  address: string | null;
+  hiredOn: string | null;
+  leftOn: string | null;
+  jobTitle: string | null;
+  emergencyName: string | null;
+  emergencyPhone: string | null;
+  note: string | null;
+  /** `null` khi người xem không phải Chủ quán. */
+  sensitive: EmployeeSensitive | null;
+};
+
+/** Phép năm của một người trong một năm; `custom = false`: đang theo phép mặc định của cửa hàng. */
+export type LeaveAllowance = {
+  userId: string;
+  year: number;
+  /** Bước 0,5. */
+  days: number;
+  custom: boolean;
+};
+
+/** GET / PATCH /api/employees/{userId}, PATCH /api/me/profile: kèm phép năm của năm hiện tại. */
+export type EmployeeDetail = Employee & { leaveAllowance: LeaveAllowance };
+
+/** Ca mẫu của quán; giờ `HH:MM` địa phương, `endTime <= startTime` = qua nửa đêm. */
+export type ShiftTemplate = {
+  id: string;
+  shopId: string;
+  name: string;
+  startTime: string;
+  endTime: string;
+  breakMinutes: number;
+  sortOrder: number;
+  active: boolean;
+};
+
+/** Một ca trong lịch làm (khác `CashShift` — ca thu ngân). */
+export type WorkShift = {
+  id: string;
+  shopId: string;
+  userId: string;
+  userName: string;
+  /** Ngày bắt đầu ca (`yyyy-mm-dd`, giờ địa phương); ca qua đêm tính vào ngày này. */
+  workDate: string;
+  startsAt: string;
+  endsAt: string;
+  /** `HH:MM` giờ địa phương. */
+  startTime: string;
+  endTime: string;
+  breakMinutes: number;
+  templateId: string | null;
+  name: string | null;
+  /** Ca nằm trong đơn nghỉ đã duyệt ("nghỉ có đơn"). */
+  leaveRequestId: string | null;
+  /** Đã có lượt chấm công: không xoá, không đổi người / ngày, chỉ sửa giờ. */
+  hasAttendance: boolean;
+};
+
+export type SkippedShift = {
+  userId: string;
+  userName: string;
+  /** Ngày ở tuần đích. */
+  workDate: string;
+  name: string | null;
+  reason: string;
+};
+
+/** POST /api/shops/{id}/work-shifts/copy-week. */
+export type CopyWeekResult = { created: number; skipped: SkippedShift[] };

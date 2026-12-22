@@ -35,17 +35,22 @@ pub struct TenantDto {
     pub timezone: String,
     /// Mốc đổi ngày làm việc (giờ địa phương): trước giờ này vẫn tính là ngày hôm trước.
     pub day_start_hour: i16,
+    /// Du di muộn / về sớm (phút).
+    pub late_grace_minutes: i16,
+    /// Được chấm vào sớm tối đa trước giờ ca (phút).
+    pub early_checkin_minutes: i16,
+    /// Phép năm mặc định (ngày, bước 0,5) khi chưa đặt riêng cho người.
+    pub default_leave_days: f64,
 }
 
 pub async fn fetch_tenant(tx: &mut Tx, tenant_id: Uuid) -> AppResult<TenantDto> {
-    Ok(
-        sqlx::query_as(
-            "SELECT id, code, name, status, expires_at, timezone, day_start_hour FROM tenants WHERE id = $1",
-        )
-        .bind(tenant_id)
-        .fetch_one(&mut **tx)
-        .await?,
+    Ok(sqlx::query_as(
+        "SELECT id, code, name, status, expires_at, timezone, day_start_hour, late_grace_minutes, \
+               early_checkin_minutes, default_leave_days::float8 AS default_leave_days FROM tenants WHERE id = $1",
     )
+    .bind(tenant_id)
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 #[derive(Serialize, FromRow)]

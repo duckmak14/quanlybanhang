@@ -1,5 +1,5 @@
 //! Quán / chi nhánh của cửa hàng: GET /api/shops (quán được làm việc), POST /api/shops, PATCH /api/shops/{id}
-//! (Chủ quán; gồm cấu hình quán: mã, SĐT, lời chào hoá đơn, tài khoản nhận tiền, chế độ phục vụ).
+//! (Chủ quán; gồm cấu hình quán: mã, SĐT, lời chào hoá đơn, tài khoản nhận tiền, chế độ phục vụ, IP chấm công).
 //! Chưa có xoá: dữ liệu kho / hoá đơn sau này trỏ tới quán.
 use crate::audit::{self, Entry};
 use crate::auth::{CurrentUser, MANAGER};
@@ -27,11 +27,13 @@ pub struct ShopDto {
     pub bank_account_no: Option<String>,
     pub bank_account_name: Option<String>,
     pub service_mode: String,
+    /// IP công cộng của quán để đánh dấu chấm công "ngoài quán" (rỗng = không kiểm).
+    pub allowed_ips: Vec<String>,
     pub created_at: DateTime<Utc>,
 }
 
 const SELECT_SHOP: &str = "SELECT id, code, name, address, phone, receipt_footer, bank_bin, bank_account_no, \
-    bank_account_name, service_mode, created_at FROM shops";
+    bank_account_name, service_mode, allowed_ips, created_at FROM shops";
 
 const CODE_TAKEN: &str = "Đã có quán dùng mã này.";
 
@@ -73,6 +75,8 @@ pub struct ShopInput {
     bank_account_no: Option<String>,
     bank_account_name: Option<String>,
     service_mode: Option<String>,
+    /// Thay cả danh sách (tối đa 5); `[]` xoá.
+    allowed_ips: Option<Vec<String>>,
 }
 
 fn normalize_address(address: &str) -> Result<String, &'static str> {
@@ -110,6 +114,7 @@ struct ShopChanges {
     bank_account_no: Option<Option<String>>,
     bank_account_name: Option<Option<String>>,
     service_mode: Option<String>,
+    allowed_ips: Option<Vec<String>>,
 }
 
 fn validate_input(body: &ShopInput) -> AppResult<ShopChanges> {
@@ -123,6 +128,12 @@ fn validate_input(body: &ShopInput) -> AppResult<ShopChanges> {
         bank_account_no: optional_field(body.bank_account_no.as_deref(), validate::normalize_bank_account_no)?,
         bank_account_name: optional_field(body.bank_account_name.as_deref(), validate::normalize_bank_account_name)?,
         service_mode: required_field(body.service_mode.as_deref(), validate::normalize_service_mode)?,
+        allowed_ips: body
+            .allowed_ips
+            .as_deref()
+            .map(validate::normalize_allowed_ips)
+            .transpose()
+            .map_err(bad)?,
     })
 }
 
@@ -174,7 +185,7 @@ async fn apply_changes(tx: &mut Tx, id: Uuid, c: &ShopChanges) -> AppResult<()> 
            bank_bin = CASE WHEN $10 THEN $11 ELSE bank_bin END, \
            bank_account_no = CASE WHEN $12 THEN $13 ELSE bank_account_no END, \
            bank_account_name = CASE WHEN $14 THEN $15 ELSE bank_account_name END, \
-           service_mode = COALESCE($16, service_mode), updated_at = now() \
+           service_mode = COALESCE($16, service_mode), allowed_ips = COALESCE($17, allowed_ips), updated_at = now() \
          WHERE id = $1 RETURNING bank_bin, bank_account_no",
     )
     .bind(id)
@@ -193,6 +204,7 @@ async fn apply_changes(tx: &mut Tx, id: Uuid, c: &ShopChanges) -> AppResult<()> 
     .bind(set(&c.bank_account_name))
     .bind(value(&c.bank_account_name))
     .bind(&c.service_mode)
+    .bind(&c.allowed_ips)
     .fetch_optional(&mut **tx)
     .await
     .map_err(unique_as(CODE_TAKEN))?
