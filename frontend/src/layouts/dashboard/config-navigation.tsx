@@ -126,7 +126,21 @@ export function useNavData() {
             path: paths.dashboard.hr.schedule,
             icon: icon('solar:calendar-bold-duotone'),
           },
-          // T4 thêm ở đây (khi có màn): Chấm công, Đơn nghỉ, Bảng công tháng.
+          {
+            title: 'Chấm công',
+            path: paths.dashboard.hr.attendance,
+            icon: icon('solar:clock-circle-bold-duotone'),
+          },
+          {
+            title: 'Đơn nghỉ',
+            path: paths.dashboard.hr.leave,
+            icon: icon('solar:calendar-mark-bold-duotone'),
+          },
+          {
+            title: 'Bảng công',
+            path: paths.dashboard.hr.timesheet,
+            icon: icon('solar:document-text-bold-duotone'),
+          },
         ],
       },
       // Chỉ Chủ quán quản lý tài khoản, quán, nhật ký (backend cũng chặn API).

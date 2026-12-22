@@ -41,6 +41,9 @@ export const paths = {
     hr: {
       employees: `${ROOTS.DASHBOARD}/hr/employees`,
       schedule: `${ROOTS.DASHBOARD}/hr/schedule`,
+      attendance: `${ROOTS.DASHBOARD}/hr/attendance`,
+      leave: `${ROOTS.DASHBOARD}/hr/leave`,
+      timesheet: `${ROOTS.DASHBOARD}/hr/timesheet`,
     },
   },
   // Trang quản trị nền tảng

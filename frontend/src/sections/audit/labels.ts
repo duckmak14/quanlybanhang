@@ -40,6 +40,13 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   'shift.update': 'Sửa ca làm',
   'shift.delete': 'Xoá ca làm',
   'shift.copy_week': 'Chép lịch tuần',
+  'attendance.create': 'Thêm tay lượt chấm công',
+  'attendance.edit': 'Sửa lượt chấm công',
+  'attendance.approve': 'Duyệt lượt ngoài lịch',
+  'attendance.void': 'Huỷ lượt chấm công',
+  'leave.approve': 'Duyệt đơn nghỉ',
+  'leave.reject': 'Từ chối đơn nghỉ',
+  'leave.cancel': 'Huỷ đơn nghỉ đã duyệt',
 };
 
 /** Nguồn khác `web`: ghi chú dưới tên người làm. */
@@ -62,6 +69,8 @@ export const AUDIT_TARGET_TYPES: Record<string, string> = {
   employee: 'Nhân viên',
   shift_template: 'Ca mẫu',
   shift: 'Ca làm',
+  attendance: 'Lượt chấm công',
+  leave_request: 'Đơn nghỉ',
 };
 
 const LOGIN_FAILED_REASONS: Record<string, string> = {
@@ -143,6 +152,35 @@ const FIELD_LABELS: Record<string, string> = {
   toWeek: 'Sang tuần',
   created: 'Số ca đã chép',
   skipped: 'Số ca bỏ qua',
+  shiftId: 'Ca',
+  checkInAt: 'Giờ vào',
+  checkOutAt: 'Giờ ra',
+  checkInIp: 'IP lúc vào',
+  checkOutIp: 'IP lúc ra',
+  offSite: 'Ngoài quán',
+  unscheduled: 'Ngoài lịch',
+  approvedBy: 'Người duyệt',
+  approvedAt: 'Duyệt lúc',
+  overtimeMinutes: 'Làm thêm (phút)',
+  lateMinutes: 'Muộn (phút)',
+  earlyMinutes: 'Về sớm (phút)',
+  workedMinutes: 'Công (phút)',
+  voidedBy: 'Người huỷ',
+  voidedAt: 'Huỷ lúc',
+  voidReason: 'Lý do huỷ',
+  edited: 'Đã sửa tay',
+  createdBy: 'Người tạo',
+  createdAt: 'Tạo lúc',
+  kind: 'Loại nghỉ',
+  startDate: 'Từ ngày',
+  endDate: 'Đến ngày',
+  half: 'Buổi',
+  annualDays: 'Ngày phép năm',
+  unpaidDays: 'Ngày không lương',
+  decidedBy: 'Người quyết định',
+  decisionNote: 'Ghi chú duyệt / huỷ',
+  markedShifts: 'Số ca đánh dấu nghỉ',
+  freedShifts: 'Số ca trả lại',
 };
 
 export const auditActionLabel = (action: string) => AUDIT_ACTIONS[action] ?? action;

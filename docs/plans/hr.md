@@ -269,3 +269,48 @@ Không thêm migration. File: `src/timesheet.rs` (hàm thuần + unit test), `sr
   liên hệ (Nhân viên, khổ 390 px), Quản lý không nhận `sensitive`, ca mẫu qua đêm, xếp ca, lỗi trùng giờ hiện trong hộp,
   sửa / xoá ca, chép tuần có ca bỏ qua (trùng giờ ở quán khác), cài đặt nhân sự, IP quán, nhật ký. **Chưa thử với dữ liệu
   thật**: ô "nghỉ có đơn" và ca "đã chấm công" (cần đơn nghỉ / lượt chấm của T2) — T4 kiểm lại khi có API.
+
+## 12. Chi tiết T4 đã làm (frontend Chấm công, Đơn nghỉ, Bảng công)
+Chỉ frontend; không sửa backend, `types/api.ts`, `utils/axios.ts`, `api/tenant.ts` (đủ kiểu / hook của T2).
+- **Menu "Nhân sự"** thêm Chấm công `/dashboard/hr/attendance`, Đơn nghỉ `/dashboard/hr/leave`, Bảng công
+  `/dashboard/hr/timesheet` (mọi vai trò; thẻ Quản lý hiện theo vai trò, quyền thật do backend).
+- **Chấm công** (`view/attendance-view.tsx`, `attendance-dialogs.tsx`):
+  - "Của tôi" (mọi vai trò, gọn cho điện thoại): đồng hồ theo **giờ server** (bù lệch giờ máy), chọn quán, nút lớn
+    Vào / Ra, báo trước ca sẽ khớp hoặc "sẽ là ngoài lịch" (cùng luật backend: quán đó, không nghỉ có đơn, chưa có lượt,
+    sớm tối đa `earlyCheckinMinutes`), lượt đang mở + cờ, cảnh báo thiếu giờ ra, lượt > 16 giờ khoá nút Ra (Q23).
+    Sau khi chấm báo muộn / sớm / ngoài lịch / ngoài quán. Ca 12 giờ qua → 36 giờ tới kèm trạng thái (nghỉ có đơn,
+    đã chấm, đang diễn ra, sắp tới, đã qua chưa chấm). Tự tải lại mỗi phút.
+  - "Quản lý công" (Quản lý+): lượt theo quán + khoảng ngày (mặc định 7 ngày), lọc "chỉ lượt cần xem", ẩn / hiện lượt
+    đã huỷ, đếm chờ duyệt / thiếu giờ ra; bảng (≥ md) hoặc thẻ (điện thoại). Thao tác: Sửa giờ, Duyệt ngoài lịch (sửa
+    giờ được khi duyệt), Duyệt làm thêm (gợi ý = phút ra sau cuối ca, chọn số phút, 0 = bỏ), Huỷ lượt; Thêm tay (người
+    + ngày → chọn ca chưa chấm của người đó hoặc ngoài lịch, chọn ca điền sẵn giờ ca). Lý do bắt buộc ≤ 200 (Q12).
+    **Ẩn thao tác trên công của chính Quản lý** và bỏ Quản lý khỏi danh sách thêm tay (Chủ quán thì được); lượt đã huỷ
+    không thao tác. Giờ nhập `datetime-local` theo **múi giờ cửa hàng** (không theo máy); ô chưa đổi giữ nguyên giờ gốc
+    (kể cả giây) và không gửi lại.
+- **Đơn nghỉ** (`view/leave-view.tsx`): "Đơn của tôi" — thẻ phép năm (từ `GET /api/me/timesheet` tháng này: tổng /
+  đã dùng / còn), tạo đơn (loại, cả ngày / nửa ngày sáng / chiều, khoảng ngày, lý do), xem trước số ngày + phép còn lại
+  của năm ngày bắt đầu + phần vượt thành không lương; rút đơn chờ duyệt. "Cần duyệt" (Quản lý+; số đơn chờ trên thẻ):
+  lọc trạng thái, duyệt / từ chối (ghi chú tuỳ chọn), huỷ đơn đã duyệt (lý do bắt buộc), **Tạo hộ** (Chủ quán: mọi
+  người chưa khoá; Quản lý: Nhân viên; được ngày đã qua — Q27). Tạo hộ không xem trước phép của người kia (không có API
+  đọc gọn) — báo "tính lại lúc duyệt"; snackbar sau khi tạo / duyệt hiện phần tách server trả.
+- **Bảng công** (`view/timesheet-view.tsx`): chọn tháng. "Của tôi": Σ công (giờ:phút), muộn / sớm (phút · lần), ca vắng /
+  ca xếp, phép năm dùng / tổng / còn, nghỉ trong tháng (phép, không lương, ốm), danh sách ca vắng và lượt chấm (bỏ lượt
+  huỷ). "Theo quán" (Quản lý+): bảng mỗi người + dòng tổng (≥ md) hoặc thẻ; cờ "chờ duyệt" / "chưa ra".
+- **Nhật ký**: nhãn `attendance.create|edit|approve|void`, `leave.approve|reject|cancel`, loại đối tượng `attendance`,
+  `leave_request`, tên trường lượt chấm / đơn nghỉ (+ test).
+- Hàm thuần + test: `sections/hr/work-utils.ts` (giờ theo múi giờ cửa hàng ↔ `datetime-local`, giờ:phút, cờ lượt,
+  quyền thao tác Q12, gợi ý làm thêm, kiểm lý do / giờ, khớp ca, trạng thái ca, số ngày đơn, tách phép, kiểm form đơn,
+  thao tác đơn, người được tạo hộ, nhãn khoảng ngày, tháng, ô / dòng tổng bảng công).
+- **Đã chạy với backend thật** (DB dev, cửa hàng thử `t4ns3663`: owner / manager / staff "An" / staff2 "Bình"):
+  An (390 px) vào ca bắt đầu 21 phút trước → muộn 21 (vượt du di tính đủ) → ra sớm 158; Quản lý sửa giờ ra (sớm 156,
+  công 0:02); Bình chấm ngoài lịch → Quản lý sửa giờ vào + duyệt (0:06); thêm tay ca sáng 08:05–12:40 (trễ 5 trong du
+  di = 0) → duyệt làm thêm 30 (3:55 → 4:25); lượt của chính Quản lý không có thao tác; huỷ một lượt. An xin 28–29/12 (phép
+  còn 1 → báo vượt 1 ngày) và nửa ngày sáng 24/12; duyệt nửa ngày trước → đơn 2 ngày **tính lại** 0,5 phép + 1,5 không
+  lương. Tạo hộ đơn ốm ngày đã qua cho Bình → duyệt → huỷ có lý do. **Lịch làm**: ô "nghỉ có đơn" (chỉ ca sáng 24/12,
+  ca 28, 29) và dấu tích "đã chấm công", hộp sửa ca đã chấm khoá người / ngày, không nút xoá — phần T3 chưa thử nay đã
+  kiểm. Bảng công tháng 12 khớp: An 0:02, muộn 21 · 1, sớm 156 · 1, 6 ca, vắng 1 (21/12), 3 ca nghỉ có đơn, phép tháng
+  1, phép năm 1 / 0, không lương 1,5; Bình 4:31; Quản lý 1 chờ duyệt, 1 chưa ra. Nhật ký hiện nhãn tiếng Việt. Không lỗi
+  console.
+- Ghi nhận cho sau: PATCH vừa sửa giờ vừa duyệt ghi `attendance.edit` (không phải `approve`) — đúng mô tả T2. Chưa thử
+  "ngoài quán" với IP khác thật (máy thử chỉ có localhost) và lượt mở > 16 giờ trên giao diện (cờ / khoá theo dữ liệu
+  server, có test hàm thuần).
