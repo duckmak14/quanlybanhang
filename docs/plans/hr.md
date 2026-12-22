@@ -56,7 +56,7 @@ IP người gọi dùng lại cách lấy IP của `throttle` (`ConnectInfo` / `
 
 ## 3. Tính công (`src/timesheet.rs`, hàm thuần, unit test)
 - Khớp ca khi vào: ca của người đó có `starts_at − early_checkin_minutes ≤ bây giờ < ends_at`, chưa có lượt hợp lệ, gần nhất.
-- `late = max(0, vào − đầu ca − du di)`, `early = max(0, cuối ca − ra − du di)` (tính 0 nếu trong du di, đúng số phút nếu vượt).
+- `trễ = vào − đầu ca`, `sớm = cuối ca − ra`; `late = trễ nếu trễ > du di, ngược lại 0` (tương tự `early`): **vượt du di thì tính đủ số phút, không trừ du di** (đã chốt sau T2; ví dụ du di 5, trễ 7 → 7).
 - `worked = max(0, min(ra, cuối ca) − max(vào, đầu ca) − break) + overtime_minutes đã duyệt`; ngoài lịch đã duyệt:
   `ra − vào`. Chưa duyệt ngoài lịch: 0.
 - Bảng công tháng: Σ worked, Σ late / early, số ca vắng (Q22), ngày phép đã dùng / còn lại theo năm, ngày không lương, ốm.
@@ -237,3 +237,35 @@ Không thêm migration. File: `src/timesheet.rs` (hàm thuần + unit test), `sr
   duyệt ngoài lịch, làm thêm, thêm tay, huỷ, nhật ký, sửa giờ ca tính lại), `leave_requests_flow` (tách vượt phép, đánh
   dấu / gỡ ca, quyền duyệt, Q27, rút, từ chối), `timesheet_month_and_isolation` (số liệu tháng, vắng, nghỉ, cách ly các
   API mới). Helper `seed_shift_now`, `post`, `patch`, `get`, `iso`, `ago`, `audit_count`.
+
+## 11. Chi tiết T3 đã làm (frontend Nhân viên, Lịch làm, cài đặt)
+- **Menu "Nhân sự"** (mọi vai trò): Nhân viên `/dashboard/hr/employees`, Lịch làm `/dashboard/hr/schedule`
+  (`paths.dashboard.hr.*`). Chỗ chèn Chấm công / Đơn nghỉ / Bảng công đánh dấu bằng comment trong
+  `config-navigation.tsx` — T4 thêm path + mục khi có màn (không để link chết).
+- **Nhân viên** (`sections/hr/view/employee-list-view.tsx`, `employee-dialog.tsx`): danh sách theo những gì server trả
+  (Q4), tìm tên / chức danh / SĐT, ẩn người đã khoá. Hồ sơ: Chủ quán sửa mọi trường kể cả CCCD / ngân hàng, chỉ gửi
+  trường đã đổi (không gửi lại CCCD / STK khi không sửa); SĐT của chính Chủ quán sửa qua `PATCH /api/me/profile`, SĐT
+  người khác vẫn ở màn Người dùng. Quản lý chỉ xem. Người xem hồ sơ mình (Quản lý / Nhân viên) tự sửa SĐT, địa chỉ,
+  liên hệ khẩn cấp. Phép năm (Chủ quán): chọn năm (năm trước / nay / sau), đặt số riêng hoặc "Về mặc định". Hồ sơ chỉ
+  trả phép **năm hiện tại** — năm khác chỉ hiện sau khi đặt (backend chưa có API đọc phép năm khác; T4 / Giai đoạn 5
+  có thể thêm nếu cần).
+- **Lịch làm** (`view/schedule-view.tsx`, `schedule-dialogs.tsx`): lưới tuần (thứ Hai → CN, ngày theo múi giờ cửa
+  hàng), hàng = người xếp được vào quán (chưa khoá, gán quán hoặc Chủ quán) + người đã có ca trong tuần; cột hôm nay
+  tô nền; tổng giờ dự kiến mỗi người (trừ nghỉ, bỏ ca nghỉ có đơn). Khổ < md: chọn ngày + danh sách theo ngày.
+  Ca nghỉ có đơn nền cam, gạch giờ; ca đã chấm công có dấu tích, hộp sửa khoá người / ngày, không có nút xoá.
+  Xếp ca từ ca mẫu (chỉ gửi `templateId`) hoặc giờ tự đặt; sửa chỉ gửi trường đổi; xoá bấm hai lần. Lỗi backend
+  (trùng giờ kể cả quán khác, ca đã chấm công…) hiện ngay trong hộp. Chép tuần trước → tuần đang xem, hiện bảng ca bỏ
+  qua kèm lý do. Ca mẫu: mọi người xem, Quản lý+ thêm / sửa / ngừng. Nhân viên chỉ xem cả lịch quán (Q15); vì
+  Nhân viên chỉ đọc được hồ sơ mình, hàng của người khác lấy tên từ ca.
+- **Cài đặt**: thẻ "Nhân sự" trong Cài đặt cửa hàng (du di 0–60, chấm sớm 0–240, phép mặc định 0–60 bước 0,5).
+  `allowedIps` trong hộp sửa / thêm quán (mỗi dòng một IP, ≤ 5, kiểm IPv4 / IPv6, bỏ trùng). **Không có nút "lấy IP
+  hiện tại"**: backend chưa có API trả IP người gọi, và không gọi dịch vụ ngoài — Chủ quán nhập tay. Nếu muốn có nút,
+  cần thêm ví dụ `GET /api/me/ip` (dùng lại cách lấy IP của `throttle`).
+- **Nhật ký**: nhãn `employee.update`, `leave_allowance.update`, `shift_template.*`, `shift.*` (kể cả `copy_week`),
+  loại đối tượng `employee` / `shift_template` / `shift`, tên trường hồ sơ / ca / cài đặt.
+- Hàm thuần + test: `sections/hr/utils.ts` (tuần, hôm nay theo múi giờ, giờ qua đêm, lưới tuần, kiểm hồ sơ / ca mẫu /
+  IP / số ngày phép, lấy trường đã đổi). Không sửa `types/api.ts`, `utils/axios.ts`, `api/tenant.ts`.
+- Đã chạy với backend thật (T1, DB dev, cửa hàng thử `t3ns9820`): hồ sơ + CCCD / STK + phép năm (Chủ quán), tự sửa
+  liên hệ (Nhân viên, khổ 390 px), Quản lý không nhận `sensitive`, ca mẫu qua đêm, xếp ca, lỗi trùng giờ hiện trong hộp,
+  sửa / xoá ca, chép tuần có ca bỏ qua (trùng giờ ở quán khác), cài đặt nhân sự, IP quán, nhật ký. **Chưa thử với dữ liệu
+  thật**: ô "nghỉ có đơn" và ca "đã chấm công" (cần đơn nghỉ / lượt chấm của T2) — T4 kiểm lại khi có API.

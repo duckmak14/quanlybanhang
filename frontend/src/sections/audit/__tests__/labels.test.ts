@@ -42,6 +42,29 @@ describe('Nhãn nhật ký', () => {
     ).toBe('tài khoản này từ một máy (IP 10.0.0.1)');
   });
 
+  it('nhân sự: nhãn hành động, trường; CCCD / STK chỉ ghi "đã đổi"', () => {
+    expect(auditActionLabel('employee.update')).toBe('Sửa hồ sơ nhân viên');
+    expect(auditActionLabel('leave_allowance.update')).toBe('Sửa phép năm');
+    expect(auditActionLabel('shift.create')).toBe('Xếp ca');
+    expect(auditActionLabel('shift.copy_week')).toBe('Chép lịch tuần');
+    expect(auditActionLabel('shift_template.update')).toBe('Sửa ca mẫu');
+    expect(
+      summarizeAuditChanges('employee.update', {
+        jobTitle: { from: null, to: 'Pha chế' },
+        idNumber: 'đã đổi',
+      } as never)
+    ).toBe('Chức danh: — → Pha chế; Số CCCD: đã đổi');
+    expect(
+      summarizeAuditChanges('leave_allowance.update', {
+        days: { from: 12, to: 14 },
+        custom: { from: false, to: true },
+      })
+    ).toBe('Số ngày: 12 → 14; Số riêng: false → true');
+    expect(
+      summarizeAuditChanges('shift.update', { startTime: { from: '07:00', to: '08:00' } })
+    ).toBe('Giờ vào: 07:00 → 08:00');
+  });
+
   it('giá trị dài bị cắt', () => {
     expect(formatAuditValue('x'.repeat(100), 10)).toBe(`${'x'.repeat(9)}…`);
   });
