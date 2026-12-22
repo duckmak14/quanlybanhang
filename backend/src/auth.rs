@@ -212,6 +212,15 @@ impl CurrentUser {
             Err(AppError::Forbidden)
         }
     }
+
+    /// Chủ quán hoặc Quản lý (không xét quán; quyền theo quán dùng `routes::shops::require_shop`).
+    pub fn require_manager(&self) -> AppResult<()> {
+        if self.is_owner() || self.role == MANAGER {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden)
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for CurrentUser {

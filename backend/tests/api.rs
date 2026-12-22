@@ -3111,3 +3111,1244 @@ async fn platform_login_and_change_password_throttle() {
     .await;
     assert_throttled(status, &headers, &body);
 }
+
+// ----------------------------------------------------------------------
+// Kho 3a, T1 (docs/plans/inventory.md): nguyên liệu, nhà cung cấp, công thức, mức tồn tối thiểu.
+
+async fn owner_call(ctx: &Ctx, t: &Tenant, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+    call(&ctx.app, method, path, Some(&t.owner_token), body).await
+}
+
+async fn new_ingredient(ctx: &Ctx, t: &Tenant, name: &str, base_unit: &str) -> String {
+    let (status, body) = owner_call(
+        ctx,
+        t,
+        Method::POST,
+        "/api/ingredients",
+        Some(json!({ "name": name, "baseUnit": base_unit })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["id"].as_str().unwrap().to_owned()
+}
+
+async fn new_shop(ctx: &Ctx, t: &Tenant, name: &str) -> String {
+    let (status, body) = owner_call(ctx, t, Method::POST, "/api/shops", Some(json!({ "name": name }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["id"].as_str().unwrap().to_owned()
+}
+
+/// Ghi thẳng một phiếu nhập đã hoàn tất + biến động kho (API phiếu là việc T2) để thử luật cần "đã có biến động".
+async fn seed_movement(ctx: &Ctx, t: &Tenant, shop: &str, ingredient: &str) -> Uuid {
+    let shop: Uuid = shop.parse().unwrap();
+    let ingredient: Uuid = ingredient.parse().unwrap();
+    let mut tx = db::tenant_tx(&ctx.pool, t.id).await.unwrap();
+    let owner: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'Owner' LIMIT 1")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO shop_stock (tenant_id, shop_id, ingredient_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+    )
+    .bind(t.id)
+    .bind(shop)
+    .bind(ingredient)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let doc = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO stock_docs (id, tenant_id, shop_id, kind, business_date, code, status, created_by, \
+           completed_by, completed_at) \
+         VALUES ($1, $2, $3, 'receipt', current_date, $4, 'done', $5, $5, now())",
+    )
+    .bind(doc)
+    .bind(t.id)
+    .bind(shop)
+    .bind(format!("NK-{}", short()))
+    .bind(owner)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO stock_doc_lines (id, tenant_id, doc_id, ingredient_id, input_quantity, quantity, amount, value) \
+         VALUES ($1, $2, $3, $4, 1000, 1000, 30000, 30000)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(t.id)
+    .bind(doc)
+    .bind(ingredient)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let movement = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO stock_movements (id, tenant_id, shop_id, ingredient_id, kind, quantity_delta, value_delta, \
+           doc_id, created_by) VALUES ($1, $2, $3, $4, 'receipt', 1000, 30000, $5, $6)",
+    )
+    .bind(movement)
+    .bind(t.id)
+    .bind(shop)
+    .bind(ingredient)
+    .bind(doc)
+    .bind(owner)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE shop_stock SET quantity = quantity + 1000, value = value + 30000 WHERE shop_id = $1 AND ingredient_id = $2")
+        .bind(shop)
+        .bind(ingredient)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    movement
+}
+
+#[tokio::test]
+async fn ingredients_and_suppliers() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let manager = user_token(&ctx, &a, "quanly", "Manager", vec![&shop]).await;
+    let staff = user_token(&ctx, &a, "nhanvien", "Staff", vec![&shop]).await;
+
+    // Tạo nguyên liệu kèm đơn vị nhập.
+    let (status, milk) = owner_call(
+        &ctx,
+        &a,
+        Method::POST,
+        "/api/ingredients",
+        Some(json!({ "name": " Sữa tươi ", "baseUnit": "ml", "units": [{ "name": "hộp", "factor": 1000 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{milk}");
+    assert_eq!(milk["name"], "Sữa tươi");
+    assert_eq!(milk["baseUnit"], "ml");
+    assert_eq!(milk["active"], true);
+    assert_eq!(milk["units"][0]["name"], "hộp");
+    assert_eq!(milk["units"][0]["factor"], 1000);
+    let milk_id = milk["id"].as_str().unwrap().to_owned();
+
+    // Đầu vào sai.
+    for body in [
+        json!({ "name": "sữa TƯƠI", "baseUnit": "ml" }),
+        json!({ "name": "Đường", "baseUnit": "kg" }),
+        json!({ "name": "Đường" }),
+        json!({ "name": "Đường", "baseUnit": "g", "units": [{ "name": "bao", "factor": 1 }] }),
+        json!({ "name": "Đường", "baseUnit": "g", "units": [{ "name": "bao", "factor": 2 }, { "name": "BAO", "factor": 3 }] }),
+    ] {
+        let (status, res) = owner_call(&ctx, &a, Method::POST, "/api/ingredients", Some(body.clone())).await;
+        assert!(
+            status == StatusCode::BAD_REQUEST || status == StatusCode::CONFLICT,
+            "{body} → {status} {res}"
+        );
+    }
+
+    // Xem: mọi vai trò; sửa: chỉ Chủ quán.
+    for token in [&manager, &staff] {
+        let (status, list) = call(&ctx.app, Method::GET, "/api/ingredients", Some(token), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        let (status, _) = call(
+            &ctx.app,
+            Method::POST,
+            "/api/ingredients",
+            Some(token),
+            Some(json!({ "name": "Trà", "baseUnit": "g" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(
+            &ctx.app,
+            Method::PATCH,
+            &format!("/api/ingredients/{milk_id}"),
+            Some(token),
+            Some(json!({ "name": "Sữa" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    // PATCH thay cả danh sách đơn vị; trường thiếu giữ nguyên.
+    let (status, body) = owner_call(
+        &ctx,
+        &a,
+        Method::PATCH,
+        &format!("/api/ingredients/{milk_id}"),
+        Some(json!({ "units": [{ "name": "thùng", "factor": 12000 }, { "name": "hộp", "factor": 1000 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "Sữa tươi");
+    let units: Vec<&str> = body["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(units, vec!["thùng", "hộp"]);
+
+    // Q15: đổi đơn vị gốc được khi chưa có biến động; có rồi thì chặn.
+    let (status, body) = owner_call(
+        &ctx,
+        &a,
+        Method::PATCH,
+        &format!("/api/ingredients/{milk_id}"),
+        Some(json!({ "baseUnit": "g" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["baseUnit"], "g");
+    let movement = seed_movement(&ctx, &a, &shop, &milk_id).await;
+    let (status, body) = owner_call(
+        &ctx,
+        &a,
+        Method::PATCH,
+        &format!("/api/ingredients/{milk_id}"),
+        Some(json!({ "baseUnit": "ml" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    // Gửi lại đúng đơn vị đang dùng thì không sao.
+    let (status, _) = owner_call(
+        &ctx,
+        &a,
+        Method::PATCH,
+        &format!("/api/ingredients/{milk_id}"),
+        Some(json!({ "baseUnit": "g", "name": "Sữa tươi" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Sổ biến động chỉ INSERT: UPDATE / DELETE bị trigger chặn, kể cả với role chủ bảng.
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    let res = sqlx::query("UPDATE stock_movements SET quantity_delta = 0 WHERE id = $1")
+        .bind(movement)
+        .execute(&mut *tx)
+        .await;
+    assert!(res.is_err(), "UPDATE phải bị chặn");
+    tx.rollback().await.unwrap();
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    let res = sqlx::query("DELETE FROM stock_movements WHERE id = $1")
+        .bind(movement)
+        .execute(&mut *tx)
+        .await;
+    assert!(res.is_err(), "DELETE phải bị chặn");
+    tx.rollback().await.unwrap();
+    let count: i64 = {
+        let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+        sqlx::query_scalar("SELECT count(*) FROM stock_movements WHERE id = $1")
+            .bind(movement)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+    };
+    assert_eq!(count, 1);
+
+    // Nhà cung cấp: xem Quản lý trở lên, sửa Chủ quán.
+    let (status, sup) = owner_call(
+        &ctx,
+        &a,
+        Method::POST,
+        "/api/suppliers",
+        Some(json!({ "name": "Vinamilk", "phone": "0901 234 567", "note": "Giao thứ 2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sup}");
+    let sup_id = sup["id"].as_str().unwrap().to_owned();
+    let (status, _) = owner_call(
+        &ctx,
+        &a,
+        Method::POST,
+        "/api/suppliers",
+        Some(json!({ "name": "VINAMILK" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, list) = call(&ctx.app, Method::GET, "/api/suppliers", Some(&manager), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    let (status, _) = call(&ctx.app, Method::GET, "/api/suppliers", Some(&staff), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(
+        &ctx.app,
+        Method::PATCH,
+        &format!("/api/suppliers/{sup_id}"),
+        Some(&manager),
+        Some(json!({ "active": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = owner_call(
+        &ctx,
+        &a,
+        Method::PATCH,
+        &format!("/api/suppliers/{sup_id}"),
+        Some(json!({ "phone": "", "active": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["phone"], Value::Null);
+    assert_eq!(body["note"], "Giao thứ 2");
+    assert_eq!(body["active"], false);
+
+    // Nhật ký.
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    let actions: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM audit_log WHERE action LIKE 'ingredient.%' OR action LIKE 'supplier.%' ORDER BY id",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        actions,
+        vec![
+            "ingredient.create",
+            "ingredient.update",
+            "ingredient.update",
+            "ingredient.update",
+            "supplier.create",
+            "supplier.update"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn recipes_rules_and_permissions() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let manager = user_token(&ctx, &a, "quanly", "Manager", vec![&shop]).await;
+    let staff = user_token(&ctx, &a, "nhanvien", "Staff", vec![&shop]).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let milk = new_ingredient(&ctx, &a, "Sữa", "ml").await;
+    let pearl = new_ingredient(&ctx, &a, "Trân châu", "g").await;
+
+    let put = |token: String, path: String, body: Value| {
+        let app = ctx.app.clone();
+        async move { call(&app, Method::PUT, &path, Some(&token), Some(body)).await }
+    };
+    let variant_path = format!("/api/variants/{}/recipe", menu.m);
+    let option_path = format!("/api/options/{}/recipe", menu.pearl);
+
+    // Size M: 150 ml sữa + 30 g trân châu; tuỳ chọn "Trân châu": thêm 50 g.
+    let (status, body) = put(
+        a.owner_token.clone(),
+        variant_path.clone(),
+        json!({ "lines": [{ "ingredientId": milk, "quantity": 150 }, { "ingredientId": pearl, "quantity": 30 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hasRecipe"], true);
+    assert_eq!(body["lines"][0]["ingredientName"], "Sữa");
+    assert_eq!(body["lines"][0]["baseUnit"], "ml");
+    assert_eq!(body["lines"][0]["quantity"], 150);
+    let (status, body) = put(
+        a.owner_token.clone(),
+        option_path.clone(),
+        json!({ "lines": [{ "ingredientId": pearl, "quantity": 50 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Đầu vào sai: trùng nguyên liệu, lượng 0, nguyên liệu không có, đích không có.
+    for lines in [
+        json!([{ "ingredientId": milk, "quantity": 1 }, { "ingredientId": milk, "quantity": 2 }]),
+        json!([{ "ingredientId": milk, "quantity": 0 }]),
+        json!([{ "ingredientId": Uuid::new_v4(), "quantity": 1 }]),
+    ] {
+        let (status, _) = put(a.owner_token.clone(), variant_path.clone(), json!({ "lines": lines })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{lines}");
+    }
+    let (status, _) = put(
+        a.owner_token.clone(),
+        format!("/api/variants/{}/recipe", Uuid::new_v4()),
+        json!({ "lines": [] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Đích là tuỳ chọn thì id size không hợp lệ (và ngược lại).
+    let (status, _) = put(
+        a.owner_token.clone(),
+        format!("/api/options/{}/recipe", menu.m),
+        json!({ "lines": [] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Quyền: Quản lý xem được, không sửa; Nhân viên không xem.
+    let (status, _) = put(manager.clone(), variant_path.clone(), json!({ "lines": [] })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(&ctx.app, Method::GET, "/api/recipes", Some(&staff), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, recipes) = call(&ctx.app, Method::GET, "/api/recipes", Some(&manager), None).await;
+    assert_eq!(status, StatusCode::OK, "{recipes}");
+    let item = &recipes["items"][0];
+    assert_eq!(item["id"], menu.item.as_str());
+    assert_eq!(item["variants"][0]["hasRecipe"], true);
+    assert_eq!(item["variants"][0]["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(item["variants"][1]["hasRecipe"], false);
+    let topping = recipes["optionGroups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["name"] == "Topping")
+        .unwrap();
+    assert_eq!(topping["options"][0]["lines"][0]["quantity"], 50);
+    assert_eq!(topping["options"][1]["hasRecipe"], false);
+
+    // Q23: không ngừng dùng nguyên liệu còn trong công thức (size hoặc tuỳ chọn).
+    let deactivate = |id: &str| {
+        let path = format!("/api/ingredients/{id}");
+        let (ctx, a) = (&ctx, &a);
+        async move { owner_call(ctx, a, Method::PATCH, &path, Some(json!({ "active": false }))).await }
+    };
+    let (status, _) = deactivate(&pearl).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = put(
+        a.owner_token.clone(),
+        variant_path.clone(),
+        json!({ "lines": [{ "ingredientId": milk, "quantity": 200 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = deactivate(&pearl).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "còn trong công thức tuỳ chọn");
+    let (status, _) = put(a.owner_token.clone(), option_path.clone(), json!({ "lines": [] })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = deactivate(&pearl).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Nguyên liệu đã ngừng không thêm vào công thức được.
+    let (status, _) = put(
+        a.owner_token.clone(),
+        option_path.clone(),
+        json!({ "lines": [{ "ingredientId": pearl, "quantity": 10 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Q24: nhật ký `recipe.update` ghi cũ → mới.
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    let changes: Value = sqlx::query_scalar(
+        "SELECT changes FROM audit_log WHERE action = 'recipe.update' AND target_id = $1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(&menu.m)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(changes["lines"]["from"].as_array().unwrap().len(), 2);
+    assert_eq!(changes["lines"]["to"][0]["quantity"], 200);
+    assert_eq!(changes["lines"]["to"][0]["ingredientName"], "Sữa");
+
+    // Dòng công thức thuộc đúng một đích (ràng buộc DB).
+    let ingredient: Uuid = milk.parse().unwrap();
+    let variant: Uuid = menu.m.parse().unwrap();
+    let option: Uuid = menu.jelly.parse().unwrap();
+    for (v, o) in [(Some(variant), Some(option)), (None, None)] {
+        let res = sqlx::query(
+            "INSERT INTO recipe_lines (id, tenant_id, variant_id, option_id, ingredient_id, quantity) \
+             VALUES ($1, $2, $3, $4, $5, 1)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(a.id)
+        .bind(v)
+        .bind(o)
+        .bind(ingredient)
+        .execute(&mut *tx)
+        .await;
+        assert!(res.is_err(), "{v:?} {o:?}");
+        tx.rollback().await.unwrap();
+        tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn stock_min_per_shop() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop1 = first_shop(&ctx, &a).await;
+    let shop2 = new_shop(&ctx, &a, "Quán 2").await;
+    let manager = user_token(&ctx, &a, "quanly", "Manager", vec![&shop1]).await;
+    let staff = user_token(&ctx, &a, "nhanvien", "Staff", vec![&shop1]).await;
+    let milk = new_ingredient(&ctx, &a, "Sữa", "ml").await;
+
+    let patch = |token: &str, shop: &str, ingredient: &str, body: Value| {
+        let (app, token, path) = (
+            ctx.app.clone(),
+            token.to_owned(),
+            format!("/api/shops/{shop}/stock/{ingredient}"),
+        );
+        async move { call(&app, Method::PATCH, &path, Some(&token), Some(body)).await }
+    };
+
+    // Quản lý được gán: đặt được, tạo dòng tồn.
+    let (status, body) = patch(&manager, &shop1, &milk, json!({ "minQuantity": 2000 })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["minQuantity"], 2000);
+    // Quán không được gán: 404; Nhân viên: 403; số âm: 400; nguyên liệu không có: 404.
+    let (status, _) = patch(&manager, &shop2, &milk, json!({ "minQuantity": 1 })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = patch(&staff, &shop1, &milk, json!({ "minQuantity": 1 })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = patch(&manager, &shop1, &milk, json!({ "minQuantity": -1 })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = patch(
+        &manager,
+        &shop1,
+        &Uuid::new_v4().to_string(),
+        json!({ "minQuantity": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Chủ quán: mọi quán; `null` bỏ mức tối thiểu.
+    let (status, _) = patch(&a.owner_token, &shop2, &milk, json!({ "minQuantity": 500 })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = patch(&a.owner_token, &shop1, &milk, json!({ "minQuantity": null })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["minQuantity"], Value::Null);
+
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    let rows: Vec<(Uuid, Option<i64>, i64)> =
+        sqlx::query_as("SELECT shop_id, min_quantity, quantity FROM shop_stock ORDER BY min_quantity NULLS FIRST")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], (shop1.parse().unwrap(), None, 0));
+    assert_eq!(rows[1], (shop2.parse().unwrap(), Some(500), 0));
+    let changes: Vec<Value> =
+        sqlx::query_scalar("SELECT changes FROM audit_log WHERE action = 'stock.min' ORDER BY id")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(changes.len(), 3);
+    assert_eq!(changes[0]["minQuantity"], json!({ "from": null, "to": 2000 }));
+    assert_eq!(changes[2]["minQuantity"], json!({ "from": 2000, "to": null }));
+}
+
+#[tokio::test]
+async fn inventory_is_isolated() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let b = new_tenant(&ctx).await;
+    let a_shop = first_shop(&ctx, &a).await;
+    let b_shop = first_shop(&ctx, &b).await;
+    let a_menu = seed_order_menu(&ctx, &a).await;
+    let b_menu = seed_order_menu(&ctx, &b).await;
+    let a_milk = new_ingredient(&ctx, &a, "Sữa", "ml").await;
+    let b_milk = new_ingredient(&ctx, &b, "Sữa", "ml").await;
+    let (_, a_sup) = owner_call(
+        &ctx,
+        &a,
+        Method::POST,
+        "/api/suppliers",
+        Some(json!({ "name": "NCC A" })),
+    )
+    .await;
+    let a_sup = a_sup["id"].as_str().unwrap().to_owned();
+    let (status, _) = owner_call(
+        &ctx,
+        &a,
+        Method::PUT,
+        &format!("/api/variants/{}/recipe", a_menu.m),
+        Some(json!({ "lines": [{ "ingredientId": a_milk, "quantity": 100 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = owner_call(
+        &ctx,
+        &a,
+        Method::PUT,
+        &format!("/api/options/{}/recipe", a_menu.pearl),
+        Some(json!({ "lines": [{ "ingredientId": a_milk, "quantity": 10 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = owner_call(
+        &ctx,
+        &a,
+        Method::PATCH,
+        &format!("/api/shops/{a_shop}/stock/{a_milk}"),
+        Some(json!({ "minQuantity": 10 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    seed_movement(&ctx, &a, &a_shop, &a_milk).await;
+
+    // Danh sách của B chỉ có của B.
+    let (_, list) = owner_call(&ctx, &b, Method::GET, "/api/ingredients", None).await;
+    let ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![b_milk.as_str()]);
+    let (_, list) = owner_call(&ctx, &b, Method::GET, "/api/suppliers", None).await;
+    assert!(list.as_array().unwrap().is_empty());
+    let (_, recipes) = owner_call(&ctx, &b, Method::GET, "/api/recipes", None).await;
+    let items: Vec<&str> = recipes["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(items, vec![b_menu.item.as_str()]);
+    assert_eq!(recipes["items"][0]["variants"][0]["hasRecipe"], false);
+
+    // B sửa chéo dữ liệu A: 404 như không tồn tại.
+    let cases = [
+        (
+            Method::PATCH,
+            format!("/api/ingredients/{a_milk}"),
+            json!({ "name": "x" }),
+        ),
+        (Method::PATCH, format!("/api/suppliers/{a_sup}"), json!({ "name": "x" })),
+        (
+            Method::PUT,
+            format!("/api/variants/{}/recipe", a_menu.m),
+            json!({ "lines": [] }),
+        ),
+        (
+            Method::PUT,
+            format!("/api/options/{}/recipe", a_menu.pearl),
+            json!({ "lines": [] }),
+        ),
+        (
+            Method::PATCH,
+            format!("/api/shops/{a_shop}/stock/{b_milk}"),
+            json!({ "minQuantity": 1 }),
+        ),
+        (
+            Method::PATCH,
+            format!("/api/shops/{b_shop}/stock/{a_milk}"),
+            json!({ "minQuantity": 1 }),
+        ),
+    ];
+    for (method, path, body) in cases {
+        let (status, res) = owner_call(&ctx, &b, method, &path, Some(body)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path} {res}");
+    }
+    // Công thức của B không trỏ được nguyên liệu của A.
+    let (status, _) = owner_call(
+        &ctx,
+        &b,
+        Method::PUT,
+        &format!("/api/variants/{}/recipe", b_menu.m),
+        Some(json!({ "lines": [{ "ingredientId": a_milk, "quantity": 1 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Từng bảng mới: trong transaction của B không thấy dòng nào của A, không ghi được dòng mang tenant A.
+    let tables = [
+        "ingredients",
+        "ingredient_units",
+        "suppliers",
+        "recipe_lines",
+        "shop_stock",
+        "stock_doc_counters",
+        "stock_docs",
+        "stock_doc_lines",
+        "stock_movements",
+    ];
+    let mut tx = db::tenant_tx(&ctx.pool, b.id).await.unwrap();
+    for table in tables {
+        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {table} WHERE tenant_id = $1"
+        )))
+        .bind(a.id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(n, 0, "{table}");
+    }
+    let res = sqlx::query("INSERT INTO ingredients (id, tenant_id, name, base_unit) VALUES ($1, $2, 'lén', 'g')")
+        .bind(Uuid::new_v4())
+        .bind(a.id)
+        .execute(&mut *tx)
+        .await;
+    assert!(res.is_err(), "RLS WITH CHECK phải chặn");
+    tx.rollback().await.unwrap();
+    // A vẫn thấy dữ liệu của mình (bảng có dữ liệu trong test này).
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    for table in [
+        "ingredients",
+        "suppliers",
+        "recipe_lines",
+        "shop_stock",
+        "stock_docs",
+        "stock_doc_lines",
+        "stock_movements",
+    ] {
+        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert!(n > 0, "{table}");
+    }
+}
+
+// ----------------------------------------------------------------------
+// Kho 3a, T2 (docs/plans/inventory.md): phiếu kho, tồn, thẻ kho, trừ / đảo kho khi thanh toán / huỷ hoá đơn.
+
+/// Dòng tồn của một nguyên liệu ở quán (GET /api/shops/{id}/stock).
+async fn stock_of(ctx: &Ctx, token: &str, shop: &str, ingredient: &str) -> Value {
+    let (status, rows) = shop_get(ctx, token, shop, "stock").await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ingredientId"] == ingredient)
+        .cloned()
+        .unwrap()
+}
+
+/// (số lượng, giá trị) theo góc nhìn Chủ quán.
+async fn qty_value(ctx: &Ctx, t: &Tenant, shop: &str, ingredient: &str) -> (i64, i64) {
+    let row = stock_of(ctx, &t.owner_token, shop, ingredient).await;
+    (row["quantity"].as_i64().unwrap(), row["value"].as_i64().unwrap())
+}
+
+async fn new_doc(ctx: &Ctx, token: &str, shop: &str, body: Value) -> (StatusCode, Value) {
+    shop_post(ctx, token, shop, "stock-docs", body).await
+}
+
+/// POST `/api/stock-docs/{id}/<action>`.
+async fn doc_action(ctx: &Ctx, token: &str, doc: &Value, action: &str, body: Value) -> (StatusCode, Value) {
+    let path = format!("/api/stock-docs/{}/{action}", doc["id"].as_str().unwrap());
+    call(&ctx.app, Method::POST, &path, Some(token), Some(body)).await
+}
+
+/// Quản lý tạo + hoàn tất phiếu nhập một dòng (đơn vị gốc).
+async fn receive(ctx: &Ctx, token: &str, shop: &str, ingredient: &str, quantity: i64, amount: i64) -> Value {
+    let (status, doc) = new_doc(
+        ctx,
+        token,
+        shop,
+        json!({ "kind": "receipt",
+                "lines": [{ "ingredientId": ingredient, "inputQuantity": quantity, "amount": amount }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{doc}");
+    let (status, done) = doc_action(ctx, token, &doc, "complete", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    done
+}
+
+#[tokio::test]
+async fn stock_docs_cost_and_permissions() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop1 = first_shop(&ctx, &a).await;
+    let shop2 = new_shop(&ctx, &a, "Quán 2").await;
+    let manager = user_token(&ctx, &a, "quanly", "Manager", vec![&shop1]).await;
+    let manager2 = user_token(&ctx, &a, "quanly2", "Manager", vec![&shop2]).await;
+    let staff = user_token(&ctx, &a, "nhanvien", "Staff", vec![&shop1]).await;
+    let (status, milk) = owner_call(
+        &ctx,
+        &a,
+        Method::POST,
+        "/api/ingredients",
+        Some(json!({ "name": "Sữa", "baseUnit": "ml", "units": [{ "name": "hộp", "factor": 1000 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{milk}");
+    let box_unit = milk["units"][0]["id"].clone();
+    let milk = milk["id"].as_str().unwrap().to_owned();
+    let (_, sup) = owner_call(&ctx, &a, Method::POST, "/api/suppliers", Some(json!({ "name": "NCC" }))).await;
+
+    // Nhân viên: chỉ nháp kiểm / huỷ; không hoàn tất được.
+    let receipt_body = json!({ "kind": "receipt", "supplierId": sup["id"], "supplierInvoiceNo": "HD01",
+        "lines": [{ "ingredientId": milk, "unitId": box_unit, "inputQuantity": 2, "amount": 60000 }] });
+    let (status, _) = new_doc(&ctx, &staff, &shop1, receipt_body.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, count) = new_doc(
+        &ctx,
+        &staff,
+        &shop1,
+        json!({ "kind": "count", "lines": [{ "ingredientId": milk, "counted": 1 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{count}");
+    assert_eq!(count["status"], "draft");
+    assert!(count["code"].as_str().unwrap().starts_with("KK-"), "{count}");
+    let (status, _) = doc_action(&ctx, &staff, &count, "complete", json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Quản lý quán khác: 404 ở quán không được gán.
+    let (status, _) = new_doc(&ctx, &manager2, &shop1, receipt_body.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Đầu vào sai: NCC ở phiếu kiểm, dòng thiếu thành tiền, nguyên liệu trùng.
+    let (status, _) = new_doc(
+        &ctx,
+        &manager,
+        &shop1,
+        json!({ "kind": "count", "supplierId": sup["id"], "lines": [] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = new_doc(
+        &ctx,
+        &manager,
+        &shop1,
+        json!({ "kind": "receipt", "lines": [{ "ingredientId": milk, "inputQuantity": 1 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = new_doc(
+        &ctx,
+        &manager,
+        &shop1,
+        json!({ "kind": "transfer", "toShopId": shop2,
+                "lines": [{ "ingredientId": milk, "inputQuantity": 1 }, { "ingredientId": milk, "inputQuantity": 2 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Nhập 2 hộp (2.000 ml) 60.000 đ, rồi 1.000 ml 40.000 đ: bình quân.
+    let (status, doc) = new_doc(&ctx, &manager, &shop1, receipt_body).await;
+    assert_eq!(status, StatusCode::OK, "{doc}");
+    assert!(doc["code"].as_str().unwrap().starts_with("NK-"), "{doc}");
+    assert_eq!(doc["lines"][0]["quantity"], 2000);
+    assert_eq!(doc["lines"][0]["unitName"], "hộp");
+    assert_eq!(doc["supplierName"], "NCC");
+    // Hoàn tất xong thì khoá: không hoàn tất lại, không sửa / xoá.
+    let (status, done) = doc_action(&ctx, &manager, &doc, "complete", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["status"], "done");
+    assert_eq!(done["lines"][0]["value"], 60000);
+    let (status, _) = doc_action(&ctx, &manager, &doc, "complete", json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let doc_path = format!("/api/stock-docs/{}", doc["id"].as_str().unwrap());
+    let (status, _) = call(&ctx.app, Method::DELETE, &doc_path, Some(&manager), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = call(
+        &ctx.app,
+        Method::PATCH,
+        &doc_path,
+        Some(&manager),
+        Some(json!({ "lines": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    receive(&ctx, &manager, &shop1, &milk, 1000, 40000).await;
+    assert_eq!(qty_value(&ctx, &a, &shop1, &milk).await, (3000, 100000));
+    let row = stock_of(&ctx, &manager, &shop1, &milk).await;
+    assert_eq!(row["avgCostPerK"], 33333);
+    // Nhân viên xem tồn nhưng không thấy giá trị / giá vốn / thành tiền.
+    let row = stock_of(&ctx, &staff, &shop1, &milk).await;
+    assert_eq!(row["quantity"], 3000);
+    assert!(row["value"].is_null() && row["avgCostPerK"].is_null());
+    let (status, seen) = call(&ctx.app, Method::GET, &doc_path, Some(&staff), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(seen["lines"][0]["amount"].is_null() && seen["totalAmount"].is_null());
+
+    // Huỷ 500 ml (đổ): 100.000 × 500 / 3.000 = 16.666,7 → 16.667.
+    let (status, waste) = new_doc(
+        &ctx,
+        &staff,
+        &shop1,
+        json!({ "kind": "waste", "lines": [{ "ingredientId": milk, "inputQuantity": 500, "reason": "spilled" }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{waste}");
+    let (status, waste) = doc_action(&ctx, &manager, &waste, "complete", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{waste}");
+    assert_eq!(waste["lines"][0]["value"], -16667);
+    assert_eq!(qty_value(&ctx, &a, &shop1, &milk).await, (2500, 83333));
+
+    // Kiểm kho (nháp của Nhân viên, tự sửa): số máy lấy lúc hoàn tất; thiếu 100 → 83.333 × 100 / 2.500 = 3.333.
+    let count_path = format!("/api/stock-docs/{}", count["id"].as_str().unwrap());
+    let (status, _) = call(
+        &ctx.app,
+        Method::PATCH,
+        &count_path,
+        Some(&staff),
+        Some(json!({ "lines": [{ "ingredientId": milk, "counted": 2400 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, count) = doc_action(&ctx, &manager, &count, "complete", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{count}");
+    assert_eq!(count["lines"][0]["expected"], 2500);
+    assert_eq!(count["lines"][0]["value"], -3333);
+    assert_eq!(qty_value(&ctx, &a, &shop1, &milk).await, (2400, 80000));
+
+    // Huỷ phiếu huỷ hàng: đảo đúng số đã ghi; cần lý do; phiếu đã huỷ không huỷ lại.
+    let (status, _) = doc_action(&ctx, &manager, &waste, "cancel", json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = doc_action(&ctx, &staff, &waste, "cancel", json!({ "reason": "nhầm" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, cancelled) = doc_action(&ctx, &manager, &waste, "cancel", json!({ "reason": "Ghi nhầm" })).await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["cancelReason"], "Ghi nhầm");
+    let (status, _) = doc_action(&ctx, &manager, &waste, "cancel", json!({ "reason": "x" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(qty_value(&ctx, &a, &shop1, &milk).await, (2900, 96667));
+
+    // Nháp: không huỷ (xoá thay); Nhân viên không sửa / xoá nháp của người khác; Quản lý xoá được.
+    let (status, draft) = new_doc(
+        &ctx,
+        &staff,
+        &shop1,
+        json!({ "kind": "waste", "lines": [{ "ingredientId": milk, "inputQuantity": 1, "reason": "other",
+                "note": "thử" }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    let (status, _) = doc_action(&ctx, &manager, &draft, "cancel", json!({ "reason": "x" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, other_draft) = new_doc(&ctx, &manager, &shop1, json!({ "kind": "count", "lines": [] })).await;
+    assert_eq!(status, StatusCode::OK);
+    let other_path = format!("/api/stock-docs/{}", other_draft["id"].as_str().unwrap());
+    let (status, _) = call(&ctx.app, Method::DELETE, &other_path, Some(&staff), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = doc_action(&ctx, &manager, &other_draft, "complete", json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let draft_path = format!("/api/stock-docs/{}", draft["id"].as_str().unwrap());
+    let (status, _) = call(&ctx.app, Method::DELETE, &draft_path, Some(&manager), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(&ctx.app, Method::GET, &draft_path, Some(&manager), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Chuyển 400 ml sang quán 2: Quản lý chỉ cần ở quán gửi (Q29); quán nhận nhận đúng giá trị quán gửi trừ.
+    let (status, transfer) = new_doc(
+        &ctx,
+        &manager,
+        &shop1,
+        json!({ "kind": "transfer", "toShopId": shop2, "lines": [{ "ingredientId": milk, "inputQuantity": 400 }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{transfer}");
+    assert!(transfer["code"].as_str().unwrap().starts_with("CK-"));
+    let transfer_path = format!("/api/stock-docs/{}", transfer["id"].as_str().unwrap());
+    // Nháp chuyển: quán nhận chưa thấy.
+    let (status, _) = call(&ctx.app, Method::GET, &transfer_path, Some(&manager2), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, transfer) = doc_action(&ctx, &manager, &transfer, "complete", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{transfer}");
+    assert_eq!(transfer["lines"][0]["value"], -13333);
+    assert_eq!(qty_value(&ctx, &a, &shop1, &milk).await, (2500, 83334));
+    assert_eq!(qty_value(&ctx, &a, &shop2, &milk).await, (400, 13333));
+    let (status, _) = call(&ctx.app, Method::GET, &transfer_path, Some(&manager2), None).await;
+    assert_eq!(status, StatusCode::OK);
+    // Quản lý quán nhận không huỷ được (chỉ quán gửi).
+    let (status, _) = doc_action(&ctx, &manager2, &transfer, "cancel", json!({ "reason": "x" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, list2) = shop_get(&ctx, &manager2, &shop2, "stock-docs").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list2["total"], 1);
+    assert_eq!(list2["items"][0]["code"], transfer["code"]);
+    let (status, card2) = shop_get(&ctx, &manager2, &shop2, &format!("stock/{milk}/movements")).await;
+    assert_eq!(status, StatusCode::OK, "{card2}");
+    assert_eq!(card2["items"][0]["kind"], "transfer_in");
+    assert_eq!(card2["items"][0]["docCode"], transfer["code"]);
+    assert_eq!(card2["items"][0]["balance"], 400);
+
+    let (status, _) = doc_action(&ctx, &manager, &transfer, "cancel", json!({ "reason": "Chuyển nhầm" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(qty_value(&ctx, &a, &shop1, &milk).await, (2900, 96667));
+    assert_eq!(qty_value(&ctx, &a, &shop2, &milk).await, (0, 0));
+
+    // Thẻ kho quán 1: mới nhất trước, tồn sau mỗi biến động khớp tồn hiện tại; Nhân viên không thấy giá trị.
+    let (status, card) = shop_get(&ctx, &staff, &shop1, &format!("stock/{milk}/movements?pageSize=3")).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    // Nhập, nhập, huỷ, kiểm, đảo huỷ, chuyển đi, đảo chuyển.
+    assert_eq!(card["total"], 7);
+    assert_eq!(card["items"].as_array().unwrap().len(), 3);
+    assert_eq!(card["items"][0]["kind"], "doc_reversal");
+    assert_eq!(card["items"][0]["balance"], 2900);
+    assert!(card["items"][0]["valueDelta"].is_null());
+    let (_, card) = shop_get(&ctx, &manager, &shop1, &format!("stock/{milk}/movements")).await;
+    assert_eq!(card["items"][0]["valueBalance"], 96667);
+    assert_eq!(card["items"][6]["kind"], "receipt");
+    assert_eq!(card["items"][6]["docCode"], doc["code"]);
+    // Lọc danh sách phiếu.
+    let (_, cancelled_list) = shop_get(&ctx, &staff, &shop1, "stock-docs?status=cancelled").await;
+    assert_eq!(cancelled_list["total"], 2);
+    let (_, receipts) = shop_get(&ctx, &manager, &shop1, "stock-docs?kind=receipt").await;
+    assert_eq!(receipts["total"], 2);
+
+    // Nhật ký: hoàn tất, huỷ, xoá nháp.
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    let actions: Vec<String> =
+        sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE 'stock_doc.%' ORDER BY id")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    for (action, n) in [
+        ("stock_doc.complete", 5),
+        ("stock_doc.cancel", 2),
+        ("stock_doc.delete", 1),
+    ] {
+        assert_eq!(
+            actions.iter().filter(|a| *a == action).count(),
+            n,
+            "{action} {actions:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn payment_deducts_stock_and_void_restores() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let manager = user_token(&ctx, &a, "quanly", "Manager", vec![&shop]).await;
+    let milk = new_ingredient(&ctx, &a, "Sữa", "ml").await;
+    let pearl = new_ingredient(&ctx, &a, "Trân châu", "g").await;
+    for (path, lines) in [
+        (
+            format!("/api/variants/{}/recipe", menu.m),
+            json!([{ "ingredientId": milk, "quantity": 100 }]),
+        ),
+        (
+            format!("/api/options/{}/recipe", menu.pearl),
+            json!([{ "ingredientId": pearl, "quantity": 30 }, { "ingredientId": milk, "quantity": 10 }]),
+        ),
+    ] {
+        let (status, body) = owner_call(&ctx, &a, Method::PUT, &path, Some(json!({ "lines": lines }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    receive(&ctx, &manager, &shop, &milk, 1000, 30000).await;
+    receive(&ctx, &manager, &shop, &pearl, 500, 10000).await;
+
+    // 2 ly M + trân châu (có công thức), 1 ly L (chưa có công thức: không trừ, Q7).
+    let (status, order) = open_order(
+        &ctx,
+        &manager,
+        &shop,
+        json!({ "type": "takeaway", "lines": [
+            { "itemId": menu.item, "variantId": menu.m, "optionIds": [menu.sugar, menu.pearl], "quantity": 2 },
+            { "itemId": menu.item, "variantId": menu.l, "optionIds": [menu.sugar] },
+        ] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    let (status, paid) = order_action(
+        &ctx,
+        &manager,
+        &order,
+        "pay",
+        json!({ "version": order["version"], "payments": [{ "method": "transfer", "amount": order["amountDue"] }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{paid}");
+    // Sữa: (100 + 10) × 2 = 220 ml → 30 đ/ml = 6.600 đ. Trân châu: 30 × 2 = 60 g → 20 đ/g = 1.200 đ.
+    assert_eq!(qty_value(&ctx, &a, &shop, &milk).await, (780, 23400));
+    assert_eq!(qty_value(&ctx, &a, &shop, &pearl).await, (440, 8800));
+    let (_, card) = shop_get(&ctx, &manager, &shop, &format!("stock/{milk}/movements")).await;
+    assert_eq!(card["items"][0]["kind"], "sale");
+    assert_eq!(card["items"][0]["orderCode"], order["code"]);
+    assert_eq!(card["items"][0]["quantityDelta"], -220);
+
+    // Huỷ hoá đơn: cộng lại đúng số đã trừ.
+    let (status, voided) = order_action(
+        &ctx,
+        &manager,
+        &paid,
+        "void",
+        json!({ "version": paid["version"], "reason": "Khách trả" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{voided}");
+    assert_eq!(qty_value(&ctx, &a, &shop, &milk).await, (1000, 30000));
+    assert_eq!(qty_value(&ctx, &a, &shop, &pearl).await, (500, 10000));
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    let kinds: Vec<(String, i64)> =
+        sqlx::query_as("SELECT kind, count(*) FROM stock_movements WHERE order_id = $1 GROUP BY kind ORDER BY kind")
+            .bind(order["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(kinds, vec![("sale".to_owned(), 2), ("sale_reversal".to_owned(), 2)]);
+    tx.rollback().await.unwrap();
+
+    // Đơn không có món nào có công thức: trả / huỷ không ghi biến động. Hết hàng vẫn bán (tồn âm).
+    let (_, plain) = open_order(
+        &ctx,
+        &manager,
+        &shop,
+        json!({ "type": "takeaway", "lines": [{ "itemId": menu.item, "variantId": menu.l, "optionIds": [menu.sugar] }] }),
+    )
+    .await;
+    let (status, plain_paid) = order_action(
+        &ctx,
+        &manager,
+        &plain,
+        "pay",
+        json!({ "version": plain["version"], "payments": [{ "method": "transfer", "amount": plain["amountDue"] }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = order_action(
+        &ctx,
+        &manager,
+        &plain_paid,
+        "void",
+        json!({ "version": plain_paid["version"], "reason": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, big) = open_order(
+        &ctx,
+        &manager,
+        &shop,
+        json!({ "type": "takeaway",
+                "lines": [{ "itemId": menu.item, "variantId": menu.m, "optionIds": [menu.sugar], "quantity": 12 }] }),
+    )
+    .await;
+    let (status, _) = order_action(
+        &ctx,
+        &manager,
+        &big,
+        "pay",
+        json!({ "version": big["version"], "payments": [{ "method": "transfer", "amount": big["amountDue"] }] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // 1.200 ml: 1.000 có tồn (30.000 đ) + 200 âm theo 30 đ/ml (6.000 đ).
+    assert_eq!(qty_value(&ctx, &a, &shop, &milk).await, (-200, -6000));
+    let row = stock_of(&ctx, &manager, &shop, &milk).await;
+    assert_eq!(row["belowMin"], false);
+}
+
+#[tokio::test]
+async fn concurrent_payments_keep_stock_consistent() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let milk = new_ingredient(&ctx, &a, "Sữa", "ml").await;
+    let tea = new_ingredient(&ctx, &a, "Trà", "g").await;
+    // Hai nguyên liệu: mỗi thanh toán khoá cả hai dòng tồn (thứ tự cố định → không deadlock).
+    let (status, _) = owner_call(
+        &ctx,
+        &a,
+        Method::PUT,
+        &format!("/api/variants/{}/recipe", menu.m),
+        Some(json!({ "lines": [{ "ingredientId": tea, "quantity": 5 }, { "ingredientId": milk, "quantity": 100 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    receive(&ctx, &a.owner_token, &shop, &milk, 10000, 300000).await;
+    receive(&ctx, &a.owner_token, &shop, &tea, 1000, 50000).await;
+
+    let mut orders = Vec::new();
+    for _ in 0..8 {
+        orders.push(takeaway_order(&ctx, &a.owner_token, &shop, &menu).await);
+    }
+    let mut set = tokio::task::JoinSet::new();
+    for order in orders {
+        let app = ctx.app.clone();
+        let token = a.owner_token.clone();
+        set.spawn(async move {
+            let path = format!("/api/orders/{}/pay", order["id"].as_str().unwrap());
+            call(
+                &app,
+                Method::POST,
+                &path,
+                Some(&token),
+                Some(json!({ "version": order["version"], "payments": [{ "method": "transfer", "amount": 30000 }] })),
+            )
+            .await
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        let (status, body) = res.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    // 8 × 100 ml × 30 đ = 24.000 đ; 8 × 5 g × 50 đ = 2.000 đ.
+    assert_eq!(qty_value(&ctx, &a, &shop, &milk).await, (9200, 276000));
+    assert_eq!(qty_value(&ctx, &a, &shop, &tea).await, (960, 48000));
+    // Tồn luôn bằng tổng sổ biến động.
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    let mismatched: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM shop_stock s CROSS JOIN LATERAL ( \
+           SELECT COALESCE(SUM(quantity_delta), 0)::bigint AS q, COALESCE(SUM(value_delta), 0)::bigint AS v \
+           FROM stock_movements m WHERE m.shop_id = s.shop_id AND m.ingredient_id = s.ingredient_id) t \
+         WHERE s.quantity <> t.q OR s.value <> t.v",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(mismatched, 0);
+    let sales: i64 = sqlx::query_scalar("SELECT count(*) FROM stock_movements WHERE kind = 'sale'")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(sales, 16);
+}
+
+#[tokio::test]
+async fn stock_docs_are_isolated() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let b = new_tenant(&ctx).await;
+    let a_shop = first_shop(&ctx, &a).await;
+    let b_shop = first_shop(&ctx, &b).await;
+    let a_milk = new_ingredient(&ctx, &a, "Sữa", "ml").await;
+    let b_milk = new_ingredient(&ctx, &b, "Sữa", "ml").await;
+    let (_, a_sup) = owner_call(&ctx, &a, Method::POST, "/api/suppliers", Some(json!({ "name": "NCC" }))).await;
+    let done = receive(&ctx, &a.owner_token, &a_shop, &a_milk, 100, 1000).await;
+    let (_, draft) = new_doc(
+        &ctx,
+        &a.owner_token,
+        &a_shop,
+        json!({ "kind": "count", "lines": [{ "ingredientId": a_milk, "counted": 1 }] }),
+    )
+    .await;
+    let b_token = b.owner_token.as_str();
+
+    // B không đọc / sửa / hoàn tất / huỷ được phiếu, tồn, thẻ kho của A.
+    for doc in [&done, &draft] {
+        let path = format!("/api/stock-docs/{}", doc["id"].as_str().unwrap());
+        let (status, _) = call(&ctx.app, Method::GET, &path, Some(b_token), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(
+            &ctx.app,
+            Method::PATCH,
+            &path,
+            Some(b_token),
+            Some(json!({ "lines": [] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(&ctx.app, Method::DELETE, &path, Some(b_token), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = doc_action(&ctx, b_token, doc, "complete", json!({})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = doc_action(&ctx, b_token, doc, "cancel", json!({ "reason": "x" })).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    for path in ["stock", "stock-docs", &format!("stock/{a_milk}/movements")] {
+        let (status, _) = shop_get(&ctx, b_token, &a_shop, path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    let (status, _) = shop_get(&ctx, b_token, &b_shop, &format!("stock/{a_milk}/movements")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = new_doc(&ctx, b_token, &a_shop, json!({ "kind": "count", "lines": [] })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // B không trỏ được quán / nguyên liệu / NCC của A trong phiếu của mình.
+    let cases = [
+        json!({ "kind": "transfer", "toShopId": a_shop, "lines": [{ "ingredientId": b_milk, "inputQuantity": 1 }] }),
+        json!({ "kind": "receipt", "lines": [{ "ingredientId": a_milk, "inputQuantity": 1, "amount": 1 }] }),
+        json!({ "kind": "receipt", "supplierId": a_sup["id"], "lines": [] }),
+    ];
+    for body in cases {
+        let (status, res) = new_doc(&ctx, b_token, &b_shop, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    }
+    // Tồn của B không lẫn của A; phiếu của B không thấy phiếu của A.
+    let row = stock_of(&ctx, b_token, &b_shop, &b_milk).await;
+    assert_eq!(row["quantity"], 0);
+    let (_, rows) = shop_get(&ctx, b_token, &b_shop, "stock").await;
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    let (_, docs) = shop_get(&ctx, b_token, &b_shop, "stock-docs").await;
+    assert_eq!(docs["total"], 0);
+    // A vẫn đủ.
+    assert_eq!(qty_value(&ctx, &a, &a_shop, &a_milk).await, (100, 1000));
+}

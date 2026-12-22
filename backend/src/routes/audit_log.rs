@@ -43,8 +43,8 @@ pub struct AuditEntryDto {
 
 #[derive(Serialize)]
 pub struct Page<T> {
-    items: Vec<T>,
-    total: i64,
+    pub items: Vec<T>,
+    pub total: i64,
 }
 
 const SELECT_ENTRY: &str = "SELECT id, at, actor_id, actor_label, source, action, target_type, target_id, \

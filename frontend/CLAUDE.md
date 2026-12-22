@@ -7,8 +7,8 @@ Nạp khi Claude làm việc trong `frontend/`. Luật của Next.js do `next de
 ## Cấu trúc
 | Thư mục | Vai trò |
 |---|---|
-| `src/app/` | Route: `/auth/login`, `/dashboard`, `/dashboard/{users,shops,audit,menu,shop-menu,tables,pos,shift,orders}`, `/platform/login`, `/platform` |
-| `src/sections/<màn>/view/` | Màn hình: `overview`, `user`, `shop`, `menu` (thực đơn, món theo quán), `tables`, `pos` (bán hàng), `checkout` (thanh toán, VietQR, in), `shift` (ca thu ngân), `invoice` (hoá đơn), `audit`, `platform`, `auth`, `error` |
+| `src/app/` | Route: `/auth/login`, `/dashboard`, `/dashboard/{users,shops,audit,menu,shop-menu,tables,pos,shift,orders}`, `/dashboard/inventory/{ingredients,recipes,suppliers,stock,stock-docs}`, `/platform/login`, `/platform` |
+| `src/sections/<màn>/view/` | Màn hình: `overview`, `user`, `shop`, `menu` (thực đơn, món theo quán), `tables`, `pos` (bán hàng), `checkout` (thanh toán, VietQR, in), `shift` (ca thu ngân), `invoice` (hoá đơn), `inventory` (kho: nguyên liệu, công thức, NCC, tồn kho + thẻ kho, phiếu kho), `audit`, `platform`, `auth`, `error` |
 | `src/api/tenant.ts`, `src/api/platform.ts` | Hook SWR / hàm gọi API của người dùng cửa hàng và của trang nền tảng |
 | `src/types/api.ts` | Kiểu DTO, khớp JSON backend (camelCase), nhãn vai trò / trạng thái |
 | `src/utils/axios.ts` | Hai axios instance (cửa hàng, nền tảng) + danh sách `endpoints` |

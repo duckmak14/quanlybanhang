@@ -9,24 +9,37 @@ import type {
   Shop,
   Order,
   Tenant,
+  Recipes,
   Station,
+  BaseUnit,
+  Supplier,
+  StockMin,
   UserRole,
   ShopItem,
   ShopMenu,
   MenuItem,
+  StockRow,
+  StockDoc,
   OrderType,
   UserAdmin,
   CashShift,
+  Ingredient,
   AuditEntry,
   ShopTables,
   OptionGroup,
   DiningTable,
   ServiceMode,
+  WasteReason,
+  RecipeTarget,
   DiscountKind,
   MenuCategory,
   PaymentInput,
   ReceiptPrint,
   KitchenBoard,
+  StockDocKind,
+  StockMovement,
+  StockDocDetail,
+  StockDocStatus,
   DeliveryChannel,
   WithTemporaryPassword,
 } from 'src/types/api';
@@ -510,5 +523,191 @@ export async function setKitchenOrderDone(orderId: string, stationId: string) {
 /** Sửa tên / SĐT khách của đơn đang mở (mọi người ở quán); `''` là xoá. */
 export async function updateOrderCustomer(id: string, version: number, customerNote: string) {
   const res = await axios.post<Order>(endpoints.orders.customer(id), { version, customerNote });
+  return res.data;
+}
+
+// ----------------------------------------------------------------------
+// Kho: nguyên liệu (xem: mọi người; sửa: Chủ quán), nhà cung cấp (xem: Quản lý trở lên; sửa: Chủ quán),
+// công thức (xem: Quản lý trở lên; sửa: Chủ quán), mức tồn tối thiểu (Quản lý được gán quán / Chủ quán).
+
+export function useIngredients() {
+  const { data, isLoading, mutate } = useSWR<Ingredient[]>(endpoints.ingredients.list, fetcher);
+  return { ingredients: data ?? [], isLoading, mutate };
+}
+
+/** Tạo: `name`, `baseUnit` bắt buộc. Sửa: trường thiếu giữ nguyên; `units` có thì thay cả danh sách. */
+export type IngredientInput = {
+  name: string;
+  baseUnit: BaseUnit;
+  active: boolean;
+  units: { name: string; factor: number }[];
+};
+
+export async function createIngredient(
+  input: Omit<IngredientInput, 'active'> & { active?: boolean }
+) {
+  const res = await axios.post<Ingredient>(endpoints.ingredients.list, input);
+  return res.data;
+}
+
+export async function updateIngredient(id: string, input: Partial<IngredientInput>) {
+  const res = await axios.patch<Ingredient>(endpoints.ingredients.details(id), input);
+  return res.data;
+}
+
+/** `enabled = false` (Nhân viên): không gọi API, tránh 403. */
+export function useSuppliers(enabled: boolean) {
+  const { data, isLoading, mutate } = useSWR<Supplier[]>(
+    enabled ? endpoints.suppliers.list : null,
+    fetcher
+  );
+  return { suppliers: data ?? [], isLoading, mutate };
+}
+
+/** Sửa: trường thiếu giữ nguyên; `phone` / `note` gửi chuỗi rỗng là xoá. */
+export type SupplierInput = { name: string; phone: string; note: string; active: boolean };
+
+export async function createSupplier(input: Partial<SupplierInput> & { name: string }) {
+  const res = await axios.post<Supplier>(endpoints.suppliers.list, input);
+  return res.data;
+}
+
+export async function updateSupplier(id: string, input: Partial<SupplierInput>) {
+  const res = await axios.patch<Supplier>(endpoints.suppliers.details(id), input);
+  return res.data;
+}
+
+/** `enabled = false` (Nhân viên): không gọi API. */
+export function useRecipes(enabled: boolean) {
+  const { data, isLoading, mutate } = useSWR<Recipes>(
+    enabled ? endpoints.recipes.list : null,
+    fetcher
+  );
+  return { recipes: data, isLoading, mutate };
+}
+
+/** Thay cả công thức của một size (`variant`) hoặc một tuỳ chọn (`option`); danh sách rỗng = bỏ công thức. */
+export async function saveRecipe(
+  target: 'variant' | 'option',
+  id: string,
+  lines: { ingredientId: string; quantity: number }[]
+) {
+  const url = target === 'variant' ? endpoints.recipes.variant(id) : endpoints.recipes.option(id);
+  const res = await axios.put<RecipeTarget>(url, { lines });
+  return res.data;
+}
+
+/** `minQuantity = null`: bỏ mức tối thiểu. */
+export async function setStockMin(
+  shopId: string,
+  ingredientId: string,
+  minQuantity: number | null
+) {
+  const res = await axios.patch<StockMin>(endpoints.stock.min(shopId, ingredientId), {
+    minQuantity,
+  });
+  return res.data;
+}
+
+// ----------------------------------------------------------------------
+// Kho (T2): tồn theo quán, thẻ kho, phiếu kho. Giá trị / thành tiền là `null` với Nhân viên.
+
+export function useShopStock(shopId: string | null) {
+  const { data, isLoading, mutate } = useSWR<StockRow[]>(
+    shopId ? endpoints.stock.list(shopId) : null,
+    fetcher
+  );
+  return { stock: data ?? [], isLoading, mutate };
+}
+
+export function useStockMovements(
+  shopId: string | null,
+  ingredientId: string | null,
+  page = 1,
+  pageSize = 50
+) {
+  const { data, isLoading, mutate } = useSWR<Page<StockMovement>>(
+    shopId && ingredientId
+      ? withQuery(endpoints.stock.movements(shopId, ingredientId), { page, pageSize })
+      : null,
+    fetcher
+  );
+  return { movements: data?.items ?? [], total: data?.total ?? 0, isLoading, mutate };
+}
+
+export type StockDocFilters = {
+  kind?: StockDocKind;
+  status?: StockDocStatus;
+  page?: number;
+  pageSize?: number;
+};
+
+/** Phiếu của quán, kể cả phiếu chuyển đến đã hoàn tất / huỷ. */
+export function useStockDocs(shopId: string | null, filters: StockDocFilters = {}) {
+  const { data, isLoading, mutate } = useSWR<Page<StockDoc>>(
+    shopId ? withQuery(endpoints.stockDocs.list(shopId), filters) : null,
+    fetcher
+  );
+  return { docs: data?.items ?? [], total: data?.total ?? 0, isLoading, mutate };
+}
+
+export function useStockDoc(id: string | null) {
+  const { data, isLoading, mutate } = useSWR<StockDocDetail>(
+    id ? endpoints.stockDocs.details(id) : null,
+    fetcher
+  );
+  return { doc: data, isLoading, mutate };
+}
+
+/**
+ * Dòng phiếu theo loại — nhập: `inputQuantity` + `amount` (+ `unitId`); huỷ: `inputQuantity` + `reason` (+ `note`,
+ * bắt buộc khi `other`; + `unitId`); chuyển: `inputQuantity` (+ `unitId`); kiểm: `counted` (đơn vị gốc, + `note`).
+ */
+export type StockDocLineInput = {
+  ingredientId: string;
+  unitId?: string | null;
+  inputQuantity?: number | null;
+  amount?: number | null;
+  counted?: number | null;
+  reason?: WasteReason | null;
+  note?: string | null;
+};
+
+/** Nội dung phiếu: PATCH thay toàn bộ (trường thiếu = trống). NCC chỉ phiếu nhập; quán nhận chỉ phiếu chuyển. */
+export type StockDocInput = {
+  toShopId?: string | null;
+  supplierId?: string | null;
+  supplierInvoiceNo?: string | null;
+  supplierInvoiceDate?: string | null;
+  note?: string | null;
+  lines: StockDocLineInput[];
+};
+
+/** Tạo nháp. Nhân viên chỉ tạo được `count` / `waste`. */
+export async function createStockDoc(shopId: string, kind: StockDocKind, input: StockDocInput) {
+  const res = await axios.post<StockDocDetail>(endpoints.stockDocs.list(shopId), { kind, ...input });
+  return res.data;
+}
+
+/** Sửa nháp (người tạo hoặc Quản lý). */
+export async function updateStockDoc(id: string, input: StockDocInput) {
+  const res = await axios.patch<StockDocDetail>(endpoints.stockDocs.details(id), input);
+  return res.data;
+}
+
+/** Xoá hẳn phiếu nháp (người tạo hoặc Quản lý). */
+export async function deleteStockDoc(id: string) {
+  await axios.delete(endpoints.stockDocs.details(id));
+}
+
+/** Hoàn tất: tính vào kho (Quản lý ở quán phiếu; chuyển: quán gửi). */
+export async function completeStockDoc(id: string) {
+  const res = await axios.post<StockDocDetail>(endpoints.stockDocs.complete(id), {});
+  return res.data;
+}
+
+/** Huỷ phiếu đã hoàn tất: đảo ngược đúng số đã ghi; bắt buộc lý do. */
+export async function cancelStockDoc(id: string, reason: string) {
+  const res = await axios.post<StockDocDetail>(endpoints.stockDocs.cancel(id), { reason });
   return res.data;
 }

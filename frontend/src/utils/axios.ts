@@ -129,6 +129,35 @@ export const endpoints = {
     /** Sửa tên / SĐT khách của đơn đang mở. */
     customer: (id: string) => `/api/orders/${id}/customer`,
   },
+  ingredients: {
+    list: '/api/ingredients',
+    details: (id: string) => `/api/ingredients/${id}`,
+  },
+  suppliers: {
+    list: '/api/suppliers',
+    details: (id: string) => `/api/suppliers/${id}`,
+  },
+  recipes: {
+    list: '/api/recipes',
+    variant: (variantId: string) => `/api/variants/${variantId}/recipe`,
+    option: (optionId: string) => `/api/options/${optionId}/recipe`,
+  },
+  stock: {
+    /** Mức tồn tối thiểu của nguyên liệu ở quán (Quản lý được gán quán / Chủ quán). */
+    min: (shopId: string, ingredientId: string) => `/api/shops/${shopId}/stock/${ingredientId}`,
+    /** Tồn của mọi nguyên liệu ở quán. */
+    list: (shopId: string) => `/api/shops/${shopId}/stock`,
+    /** Thẻ kho (`?page=&pageSize=`). */
+    movements: (shopId: string, ingredientId: string) =>
+      `/api/shops/${shopId}/stock/${ingredientId}/movements`,
+  },
+  stockDocs: {
+    /** Danh sách (`?kind=&status=&page=&pageSize=`) / tạo nháp. */
+    list: (shopId: string) => `/api/shops/${shopId}/stock-docs`,
+    details: (id: string) => `/api/stock-docs/${id}`,
+    complete: (id: string) => `/api/stock-docs/${id}/complete`,
+    cancel: (id: string) => `/api/stock-docs/${id}/cancel`,
+  },
   shifts: {
     /** Ca đang mở của quán (`null` nếu chưa mở). */
     current: (shopId: string) => `/api/shops/${shopId}/shift`,
