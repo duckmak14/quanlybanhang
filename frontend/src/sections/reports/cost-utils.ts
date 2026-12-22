@@ -49,13 +49,18 @@ export function signTone(value: number): 'success.main' | 'error.main' | 'text.d
 
 export type CostStatus = 'ok' | 'partial' | 'missing';
 
+type CostFlags = Pick<FoodCostItem, 'quantity' | 'missingCostQuantity'> &
+  Partial<Pick<FoodCostItem, 'partialCostQuantity'>>;
+
 /**
- * Món có giá vốn đủ / một phần / không có. Phần chưa có giá vốn (chưa có công thức lúc bán hoặc nguyên liệu chưa
- * có giá) không vào mẫu số tỷ lệ (Q7).
+ * Món có giá vốn đủ / một phần / không có. Phần chưa có giá vốn (chưa có công thức lúc bán, nguyên liệu chưa có
+ * giá, hoặc thiếu giá một số nguyên liệu) không vào mẫu số tỷ lệ (Q7). "missing" chỉ khi mọi phần đều không có giá
+ * vốn nào; có phần thiếu giá nguyên liệu (đã có giá vốn một phần) thì là "partial".
  */
-export function costStatus(item: Pick<FoodCostItem, 'quantity' | 'missingCostQuantity'>): CostStatus {
+export function costStatus(item: CostFlags): CostStatus {
   if (item.missingCostQuantity <= 0) return 'ok';
-  return item.missingCostQuantity >= item.quantity ? 'missing' : 'partial';
+  const partial = item.partialCostQuantity ?? 0;
+  return item.missingCostQuantity >= item.quantity && partial <= 0 ? 'missing' : 'partial';
 }
 
 export const COST_STATUS_LABELS: Record<CostStatus, string> = {
@@ -64,12 +69,20 @@ export const COST_STATUS_LABELS: Record<CostStatus, string> = {
   missing: 'Chưa có giá vốn',
 };
 
-/** Ghi chú của món (bảng + CSV): "Chưa có giá vốn" / "Thiếu giá vốn 2/5 phần" / "". */
-export function costNote(item: Pick<FoodCostItem, 'quantity' | 'missingCostQuantity'>): string {
+/**
+ * Ghi chú của món (bảng + CSV): "Chưa có giá vốn" / "Chưa có giá vốn 2/5 phần" / "Thiếu giá nguyên liệu 1/5 phần" /
+ * cả hai nối bằng " · " / "".
+ */
+export function costNote(item: CostFlags): string {
   const status = costStatus(item);
-  if (status === 'partial')
-    return `Thiếu giá vốn ${item.missingCostQuantity.toLocaleString('vi-VN')}/${item.quantity.toLocaleString('vi-VN')} phần`;
-  return COST_STATUS_LABELS[status];
+  if (status !== 'partial') return COST_STATUS_LABELS[status];
+  const total = item.quantity.toLocaleString('vi-VN');
+  const partial = item.partialCostQuantity ?? 0;
+  const none = item.missingCostQuantity - partial;
+  const notes: string[] = [];
+  if (none > 0) notes.push(`Chưa có giá vốn ${none.toLocaleString('vi-VN')}/${total} phần`);
+  if (partial > 0) notes.push(`Thiếu giá nguyên liệu ${partial.toLocaleString('vi-VN')}/${total} phần`);
+  return notes.join(' · ');
 }
 
 /** Số món có phần chưa có giá vốn. */

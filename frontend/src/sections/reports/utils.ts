@@ -123,7 +123,21 @@ export type ShopScope = {
   shops: { id: string }[];
   /** Có lựa chọn "Mọi quán". */
   allowAll: boolean;
+  /** URL không có / sai `shop` thì chọn "Mọi quán" (mặc định = `allowAll`); `false` → quán đầu. */
+  defaultAll?: boolean;
 };
+
+/**
+ * Phạm vi quán theo vai trò: Chủ quán chọn từng quán hoặc "Mọi quán" (mặc định); Quản lý có từ 2 quán được gán
+ * chọn thêm "Mọi quán của tôi" (bỏ `shopId`, backend gộp quán được gán), mặc định vẫn là quán đầu.
+ */
+export function reportShopScope<T extends { id: string }>(
+  role: string | undefined,
+  shops: T[]
+): { shops: T[]; allowAll: boolean; defaultAll: boolean; allLabel: string } {
+  if (role === 'Owner') return { shops, allowAll: true, defaultAll: true, allLabel: 'Mọi quán' };
+  return { shops, allowAll: shops.length >= 2, defaultAll: false, allLabel: 'Mọi quán của tôi' };
+}
 
 /** Đọc lọc từ query string; giá trị sai thay bằng mặc định (hôm nay, tab Tổng quan, mọi quán / quán đầu). */
 export function parseReportSearch(search: string, today: string, scope: ShopScope): ReportState {
@@ -136,7 +150,8 @@ export function parseReportSearch(search: string, today: string, scope: ShopScop
   const range = rangeError({ from, to }) ? { from: today, to: today } : { from, to };
 
   const shopParam = params.get('shop');
-  const fallback = scope.allowAll ? ALL_SHOPS : (scope.shops[0]?.id ?? '');
+  const fallback =
+    scope.allowAll && (scope.defaultAll ?? true) ? ALL_SHOPS : (scope.shops[0]?.id ?? '');
   const shop =
     (shopParam === ALL_SHOPS && scope.allowAll) || scope.shops.some((s) => s.id === shopParam)
       ? (shopParam as string)

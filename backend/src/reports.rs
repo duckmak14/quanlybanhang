@@ -338,10 +338,13 @@ pub struct SoldLine {
     pub quantity: i64,
     pub revenue: i64,
     pub cost: i64,
+    /// Có nguyên liệu xuất với giá trị 0 (giá vốn bình quân 0 / chưa có ở quán lúc bán): giá vốn chỉ là một phần.
+    pub partial: bool,
 }
 
-/// Food cost theo món. Dòng có giá vốn ≠ 0 là "đã có giá vốn"; dòng không có (chưa có công thức lúc bán, hoặc
-/// nguyên liệu chưa có giá) cộng vào `missing_cost_quantity` và không tính vào tỷ lệ.
+/// Food cost theo món. Dòng "đã có giá vốn" = giá vốn ≠ 0 **và** mọi nguyên liệu đều có giá. Dòng không có (chưa có
+/// công thức lúc bán, nguyên liệu chưa có giá) hoặc thiếu một phần cộng vào `missing_cost_quantity`, không tính vào
+/// `cost` / tỷ lệ; dòng thiếu một phần còn đếm riêng ở `partial_cost_quantity` / `partial_cost`.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct FoodCostItem {
     pub item_id: Uuid,
@@ -350,6 +353,11 @@ pub struct FoodCostItem {
     pub costed_revenue: i64,
     pub cost: i64,
     pub missing_cost_quantity: i64,
+    /// Phần của `missing_cost_quantity` có công thức nhưng thiếu giá một số nguyên liệu.
+    pub partial_cost_quantity: i64,
+    pub partial_cost_revenue: i64,
+    /// Giá vốn đã ghi của các dòng thiếu một phần (không vào `cost`, không vào tỷ lệ).
+    pub partial_cost: i64,
 }
 
 /// Gom dòng theo món, xếp doanh thu giảm dần (bằng nhau: theo id để ổn định).
@@ -362,11 +370,16 @@ pub fn food_cost_items(lines: &[SoldLine]) -> Vec<FoodCostItem> {
         });
         item.quantity += l.quantity;
         item.revenue += l.revenue;
-        if l.cost != 0 {
+        if l.cost != 0 && !l.partial {
             item.costed_revenue += l.revenue;
             item.cost += l.cost;
         } else {
             item.missing_cost_quantity += l.quantity;
+            if l.cost != 0 {
+                item.partial_cost_quantity += l.quantity;
+                item.partial_cost_revenue += l.revenue;
+                item.partial_cost += l.cost;
+            }
         }
     }
     let mut items: Vec<FoodCostItem> = items.into_values().collect();
@@ -390,6 +403,10 @@ pub struct FoodCostSummary {
     pub revenue: i64,
     pub costed_revenue: i64,
     pub missing_cost_revenue: i64,
+    /// Phần của `missing_cost_revenue` thuộc dòng có công thức nhưng thiếu giá một số nguyên liệu.
+    pub partial_cost_revenue: i64,
+    /// Giá vốn đã ghi của các dòng thiếu một phần (không vào giá vốn / tỷ lệ / lãi gộp).
+    pub partial_cost: i64,
     pub theoretical_cost: i64,
     pub waste_cost: i64,
     pub count_cost: i64,
@@ -413,6 +430,8 @@ pub fn food_cost_summary(items: &[FoodCostItem], waste_delta: i64, count_delta: 
         revenue,
         costed_revenue,
         missing_cost_revenue: revenue - costed_revenue,
+        partial_cost_revenue: items.iter().map(|i| i.partial_cost_revenue).sum(),
+        partial_cost: items.iter().map(|i| i.partial_cost).sum(),
         theoretical_cost,
         waste_cost,
         count_cost,
@@ -506,6 +525,7 @@ mod stock_tests {
             quantity,
             revenue,
             cost,
+            partial: false,
         }
     }
 
@@ -544,6 +564,29 @@ mod stock_tests {
         assert_eq!(s.actual_ratio, Some(0.2189));
         assert_eq!(s.gross_profit, 119800);
         assert_eq!(s.actual_gross_profit, 109500);
+        assert_eq!((s.partial_cost_revenue, s.partial_cost), (0, 0));
+    }
+
+    #[test]
+    fn food_cost_partial_lines_are_missing_and_excluded_from_ratio() {
+        // Món 1: một ly đủ giá, một ly thiếu giá ly nhựa (giá vốn 800 chỉ là một phần), một ly chưa có công thức.
+        let mut partial = line(1, 1, 30000, 800);
+        partial.partial = true;
+        let items = food_cost_items(&[line(1, 1, 30000, 3000), partial, line(1, 1, 30000, 0)]);
+        let i = &items[0];
+        assert_eq!(
+            (i.quantity, i.revenue, i.costed_revenue, i.cost),
+            (3, 90000, 30000, 3000)
+        );
+        assert_eq!((i.missing_cost_quantity, i.partial_cost_quantity), (2, 1));
+        assert_eq!((i.partial_cost_revenue, i.partial_cost), (30000, 800));
+        let s = food_cost_summary(&items, 0, 0);
+        assert_eq!(s.missing_cost_revenue, 60000);
+        assert_eq!((s.partial_cost_revenue, s.partial_cost), (30000, 800));
+        assert_eq!(s.theoretical_cost, 3000);
+        assert_eq!(s.theoretical_ratio, Some(0.1));
+        // Lãi gộp: phần chưa có / thiếu giá vốn tính giá vốn 0 đ.
+        assert_eq!(s.gross_profit, 87000);
     }
 
     #[test]

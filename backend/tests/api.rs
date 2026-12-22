@@ -6226,8 +6226,12 @@ async fn sales_reports_match_orders() {
     let (_, hours) = report(&ctx, &owner, "timeline?from=2026-06-14&to=2026-06-15&granularity=hour").await;
     let points = hours["points"].as_array().unwrap();
     assert_eq!(points.len(), 24);
-    assert_eq!(points[3]["revenue"], 30000);
-    assert_eq!(points[4]["revenue"], 30000);
+    // Thứ tự từ mốc 4:00: 4…23, 0…3 — đơn 03:59 nằm cuối ngày kinh doanh.
+    let order: Vec<i64> = points.iter().map(|p| p["hour"].as_i64().unwrap()).collect();
+    assert_eq!(order[..2], [4, 5]);
+    assert_eq!(order[19..], [23, 0, 1, 2, 3]);
+    assert_eq!(points[0]["revenue"], 30000);
+    assert_eq!(points[23]["revenue"], 30000);
     assert_eq!(
         points.iter().map(|p| p["revenue"].as_i64().unwrap()).sum::<i64>(),
         60000
@@ -6627,4 +6631,173 @@ async fn stock_reports_are_isolated() {
     // A vẫn thấy đủ.
     let (_, st) = stock_report(&ctx, &a.owner_token, "stock", &pa).await;
     assert_eq!(qv(stock_row(&st, &a_shop, &a_milk), "closing"), (100, 1000));
+}
+
+// ---------- Sửa sau 4a: người đã khoá ----------
+
+#[tokio::test]
+async fn disabled_users_are_blocked_in_hr() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &t).await;
+    let staff_token = user_token(&ctx, &t, "nvkhoa", "Staff", vec![&shop]).await;
+    let staff = me_id(&ctx, &staff_token).await;
+    let mgr_token = user_token(&ctx, &t, "qlkhoa", "Manager", vec![&shop]).await;
+    let today = chrono::Utc::now().date_naive();
+    let work_date = (today + chrono::Duration::days(3)).to_string();
+    let shift_body = json!({ "userId": staff, "workDate": work_date, "startTime": "08:00", "endTime": "12:00" });
+
+    // Chưa khoá: xếp ca được.
+    let (status, body) = new_work_shift(&ctx, &mgr_token, &shop, shift_body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, _) = owner_call(
+        &ctx,
+        &t,
+        Method::PATCH,
+        &format!("/api/users/{staff}"),
+        Some(json!({ "disabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Người bị khoá không chấm công được (phiên hết hiệu lực), cũng không đăng nhập lại được.
+    let (status, _) = post(
+        &ctx,
+        &staff_token,
+        "/api/attendance/check-in",
+        json!({ "shopId": shop }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = login(&ctx, &t.code, "nvkhoa", "user-pass-123").await;
+    assert_ne!(status, StatusCode::OK);
+
+    // Xếp ca mới (Quản lý / Chủ quán) → 400 `user_disabled`.
+    let other_day = (today + chrono::Duration::days(4)).to_string();
+    for token in [&mgr_token, &t.owner_token] {
+        let (status, body) = new_work_shift(
+            &ctx,
+            token,
+            &shop,
+            json!({ "userId": staff, "workDate": other_day, "startTime": "13:00", "endTime": "17:00" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["code"], "user_disabled");
+    }
+
+    // Thêm tay lượt chấm → 400 `user_disabled`.
+    let (status, body) = post(
+        &ctx,
+        &mgr_token,
+        &format!("/api/shops/{shop}/attendances"),
+        json!({ "userId": staff, "checkInAt": ago(120), "checkOutAt": ago(60), "reason": "Quên chấm" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "user_disabled");
+
+    // Tạo đơn nghỉ hộ (Quản lý, Chủ quán) → 400 `user_disabled`.
+    for token in [&mgr_token, &t.owner_token] {
+        let (status, body) = post(
+            &ctx,
+            token,
+            "/api/leave-requests",
+            json!({ "userId": staff, "kind": "sick", "startDate": work_date }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["code"], "user_disabled");
+    }
+
+    // Mở khoá: thao tác lại được.
+    let (status, _) = owner_call(
+        &ctx,
+        &t,
+        Method::PATCH,
+        &format!("/api/users/{staff}"),
+        Some(json!({ "disabled": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = post(
+        &ctx,
+        &mgr_token,
+        "/api/leave-requests",
+        json!({ "userId": staff, "kind": "sick", "startDate": work_date }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+// ---------- Sửa sau 6a: food cost thiếu giá một phần ----------
+
+#[tokio::test]
+async fn food_cost_flags_lines_with_partial_ingredient_cost() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let owner = a.owner_token.clone();
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let milk = new_ingredient(&ctx, &a, "Sữa", "ml").await;
+    let pearl = new_ingredient(&ctx, &a, "Trân châu", "g").await;
+    for (path, lines) in [
+        (
+            format!("/api/variants/{}/recipe", menu.m),
+            json!([{ "ingredientId": milk, "quantity": 100 }]),
+        ),
+        (
+            format!("/api/options/{}/recipe", menu.pearl),
+            json!([{ "ingredientId": pearl, "quantity": 30 }]),
+        ),
+    ] {
+        let (status, body) = owner_call(&ctx, &a, Method::PUT, &path, Some(json!({ "lines": lines }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    // Chỉ nhập sữa (30 đ/ml); trân châu chưa nhập → xuất bán với giá trị 0.
+    receive(&ctx, &owner, &shop, &milk, 1000, 30000).await;
+
+    // M + trân châu (35.000, thiếu giá trân châu: giá vốn 3.000 chỉ là một phần) + M (30.000, đủ: 3.000)
+    // + L (40.000, chưa có công thức).
+    let (status, order) = open_order(
+        &ctx,
+        &owner,
+        &shop,
+        json!({ "type": "takeaway", "lines": [
+            { "itemId": menu.item, "variantId": menu.m, "optionIds": [menu.sugar, menu.pearl] },
+            { "itemId": menu.item, "variantId": menu.m, "optionIds": [menu.sugar] },
+            { "itemId": menu.item, "variantId": menu.l, "optionIds": [menu.sugar] },
+        ] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    assert_eq!(order["amountDue"], 105000);
+    pay_transfer(&ctx, &owner, &order).await;
+
+    let today = business_today(&ctx, &a).await;
+    let (status, fc) = stock_report(
+        &ctx,
+        &owner,
+        "food-cost",
+        &format!("from={today}&to={today}&shopId={shop}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fc}");
+    let s = &fc["summary"];
+    assert_eq!(s["revenue"], 105000);
+    assert_eq!(s["costedRevenue"], 30000);
+    assert_eq!(s["missingCostRevenue"], 75000);
+    assert_eq!(s["partialCostRevenue"], 35000);
+    assert_eq!(s["partialCost"], 3000);
+    assert_eq!(s["theoreticalCost"], 3000);
+    assert_eq!(s["theoreticalRatio"], 0.1);
+    assert_eq!(s["grossProfit"], 102000);
+    let item = &fc["items"][0];
+    assert_eq!(item["quantity"], 3);
+    assert_eq!(item["costedRevenue"], 30000);
+    assert_eq!(item["cost"], 3000);
+    assert_eq!(item["missingCostQuantity"], 2);
+    assert_eq!(item["partialCostQuantity"], 1);
+    assert_eq!(item["costRatio"], 0.1);
 }

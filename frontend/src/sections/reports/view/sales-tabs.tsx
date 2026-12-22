@@ -378,7 +378,9 @@ export function TimelineTab({ filter, csv }: TabProps) {
 
           <Section
             title={
-              byHour ? 'Doanh thu theo giờ thanh toán (cộng dồn cả kỳ)' : 'Doanh thu theo ngày'
+              byHour
+                ? `Doanh thu theo giờ thanh toán (cộng dồn cả kỳ, bắt đầu ${formatHour(points[0]?.hour ?? 0)} — đầu ngày kinh doanh)`
+                : 'Doanh thu theo ngày'
             }
             action={
               <CsvButton

@@ -156,7 +156,7 @@ export function LeaveView() {
             key={r.id}
             request={r}
             showName={tab === 'decide'}
-            actions={leaveActions(r, user.id).filter((a) =>
+            actions={leaveActions(r, user).filter((a) =>
               tab === 'mine' ? a === 'withdraw' || r.canDecide : true
             )}
             onAction={(action) => setDeciding({ request: r, action })}

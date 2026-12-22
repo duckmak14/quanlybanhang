@@ -307,17 +307,25 @@ describe('Thao tác đơn nghỉ', () => {
   } as LeaveRequest;
 
   it('rút / duyệt / từ chối / huỷ theo trạng thái và quyền', () => {
-    expect(leaveActions(req, 'u1')).toEqual(['withdraw']);
-    expect(leaveActions(req, 'x')).toEqual([]);
-    expect(leaveActions({ ...req, canDecide: true }, 'm1')).toEqual(['approve', 'reject']);
-    expect(leaveActions({ ...req, canDecide: true, createdBy: 'm1' }, 'm1')).toEqual([
+    const staff = { id: 'u1', role: 'Staff' as const };
+    const m1 = { id: 'm1', role: 'Manager' as const };
+    const owner = { id: 'o1', role: 'Owner' as const };
+    expect(leaveActions(req, staff)).toEqual(['withdraw']);
+    expect(leaveActions(req, { id: 'x', role: 'Staff' })).toEqual([]);
+    expect(leaveActions({ ...req, canDecide: true }, m1)).toEqual(['approve', 'reject']);
+    expect(leaveActions({ ...req, canDecide: true, createdBy: 'm1' }, m1)).toEqual([
       'approve',
       'reject',
       'withdraw',
     ]);
-    expect(leaveActions({ ...req, status: 'approved', canDecide: true }, 'm1')).toEqual(['cancel']);
-    expect(leaveActions({ ...req, status: 'approved' }, 'u1')).toEqual([]);
-    expect(leaveActions({ ...req, status: 'rejected', canDecide: true }, 'm1')).toEqual([]);
+    const approved = { ...req, status: 'approved' as const, canDecide: true, decidedBy: 'm1' };
+    // Huỷ đơn đã duyệt: Quản lý đã duyệt chính đơn đó, hoặc Chủ quán (kể cả đơn người khác duyệt).
+    expect(leaveActions(approved, m1)).toEqual(['cancel']);
+    expect(leaveActions(approved, { id: 'm2', role: 'Manager' })).toEqual([]);
+    expect(leaveActions({ ...approved, canDecide: false }, m1)).toEqual([]);
+    expect(leaveActions(approved, owner)).toEqual(['cancel']);
+    expect(leaveActions({ ...req, status: 'approved' }, staff)).toEqual([]);
+    expect(leaveActions({ ...req, status: 'rejected', canDecide: true }, m1)).toEqual([]);
   });
 
   it('người được tạo hộ', () => {

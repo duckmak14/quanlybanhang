@@ -31,8 +31,12 @@ pub struct FoodCostItemDto {
     costed_revenue: i64,
     /// Giá vốn theo công thức.
     cost: i64,
-    /// Số ly / phần bán ra chưa có giá vốn (chưa có công thức lúc bán, hoặc nguyên liệu chưa có giá).
+    /// Số ly / phần bán ra chưa có giá vốn (chưa có công thức lúc bán, nguyên liệu chưa có giá, hoặc thiếu giá một
+    /// số nguyên liệu) — không vào `cost` / tỷ lệ.
     missing_cost_quantity: i64,
+    /// Phần của `missing_cost_quantity` có công thức nhưng thiếu giá một số nguyên liệu (giá vốn bình quân 0 / chưa có
+    /// ở quán lúc bán).
+    partial_cost_quantity: i64,
     cost_ratio: Option<f64>,
     gross_profit: i64,
 }
@@ -82,8 +86,10 @@ pub async fn food_cost(
     .fetch_all(&mut *tx)
     .await?;
     // Giá vốn theo công thức đã ghi lúc thanh toán, gán theo đơn (không theo thời điểm biến động) để khớp doanh thu.
-    let costs: HashMap<Uuid, i64> = sqlx::query_as::<_, (Uuid, i64)>(
-        "SELECT m.order_line_id, (-SUM(m.value_delta))::int8 \
+    // `partial`: có nguyên liệu xuất bán mà giá trị 0 (giá vốn bình quân 0 / chưa có ở quán lúc bán).
+    let costs: HashMap<Uuid, (i64, bool)> = sqlx::query_as::<_, (Uuid, i64, bool)>(
+        "SELECT m.order_line_id, (-SUM(m.value_delta))::int8, \
+                COALESCE(bool_or(m.kind = 'sale' AND m.quantity_delta < 0 AND m.value_delta = 0), false) \
          FROM stock_movements m JOIN orders o ON o.id = m.order_id \
          WHERE m.kind IN ('sale', 'sale_reversal') AND o.status = 'paid' AND o.shop_id = ANY($1) \
            AND business_date(o.paid_at) BETWEEN $2 AND $3 \
@@ -95,6 +101,7 @@ pub async fn food_cost(
     .fetch_all(&mut *tx)
     .await?
     .into_iter()
+    .map(|(line, cost, partial)| (line, (cost, partial)))
     .collect();
     // Huỷ hàng + kiểm kho trong kỳ, kể cả dòng đảo của phiếu huỷ / kiểm bị huỷ.
     let losses: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
@@ -117,11 +124,13 @@ pub async fn food_cost(
         let totals: Vec<i64> = order.iter().map(|l| l.line_total).collect();
         let shares = reports::allocate_discount(order[0].order_discount, &totals);
         for (l, share) in order.iter().zip(shares) {
+            let (cost, partial) = costs.get(&l.line_id).copied().unwrap_or((0, false));
             sold.push(SoldLine {
                 item_id: l.item_id,
                 quantity: i64::from(l.quantity),
                 revenue: l.line_total - share,
-                cost: costs.get(&l.line_id).copied().unwrap_or(0),
+                cost,
+                partial,
             });
         }
     }
@@ -150,6 +159,7 @@ pub async fn food_cost(
             costed_revenue: i.costed_revenue,
             cost: i.cost,
             missing_cost_quantity: i.missing_cost_quantity,
+            partial_cost_quantity: i.partial_cost_quantity,
             cost_ratio: reports::cost_ratio(i.cost, i.costed_revenue),
             gross_profit: i.revenue - i.cost,
         })

@@ -15,12 +15,17 @@ pub enum AppError {
     MustChangePassword,
     /// Cửa hàng bị khoá / hết hạn: 403 với `code` để frontend báo và đăng xuất.
     TenantInactive,
+    /// Người được thao tác hộ (xếp ca, thêm lượt chấm, tạo đơn nghỉ) đã bị khoá tài khoản: 400, `code = user_disabled`.
+    UserDisabled,
     /// Sai quá nhiều lần (đăng nhập / đổi mật khẩu): 429 + `Retry-After`, `code = too_many_attempts`.
     TooManyAttempts {
         retry_after_secs: u64,
     },
     Internal(anyhow::Error),
 }
+
+/// Thông điệp khi người được thao tác hộ đã bị khoá (`AppError::UserDisabled`, lý do bỏ qua khi chép tuần).
+pub const USER_DISABLED_MESSAGE: &str = "Tài khoản đã bị khoá.";
 
 pub type AppResult<T> = Result<T, AppError>;
 
@@ -49,6 +54,11 @@ impl IntoResponse for AppError {
                 StatusCode::FORBIDDEN,
                 "Cửa hàng đang bị tạm khoá hoặc đã hết hạn sử dụng. Liên hệ nhà cung cấp phần mềm.".to_owned(),
                 Some("tenant_inactive"),
+            ),
+            AppError::UserDisabled => (
+                StatusCode::BAD_REQUEST,
+                USER_DISABLED_MESSAGE.to_owned(),
+                Some("user_disabled"),
             ),
             AppError::TooManyAttempts { retry_after_secs } => (
                 StatusCode::TOO_MANY_REQUESTS,

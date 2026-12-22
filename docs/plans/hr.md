@@ -314,3 +314,18 @@ Chỉ frontend; không sửa backend, `types/api.ts`, `utils/axios.ts`, `api/ten
 - Ghi nhận cho sau: PATCH vừa sửa giờ vừa duyệt ghi `attendance.edit` (không phải `approve`) — đúng mô tả T2. Chưa thử
   "ngoài quán" với IP khác thật (máy thử chỉ có localhost) và lượt mở > 16 giờ trên giao diện (cờ / khoá theo dữ liệu
   server, có test hàm thuần).
+
+## 13. Sửa sau 4a/6a (nhánh `claude/fix-hr-reports-gaps-697e13`, không migration, không dependency)
+- **Người đã khoá** (`users.disabled_at`): lỗi mới `AppError::UserDisabled` → **400**, `code = user_disabled`, thông điệp
+  "Tài khoản đã bị khoá.". Áp cho: xếp ca, sửa ca của / sang người đã khoá (`work_shifts` — đã chặn từ T1, nay thêm mã; chép
+  tuần vẫn chỉ bỏ qua kèm lý do), Quản lý+ **thêm tay lượt chấm** (`POST /shops/{id}/attendances`), **tạo đơn nghỉ**
+  (kể cả tạo hộ). Người bị khoá tự chấm vào / ra: đã bị chặn ở extractor phiên (`SessionUser`, 401) và không đăng nhập
+  lại được — giữ nguyên. Sửa / huỷ lượt cũ, duyệt / huỷ đơn cũ của người đã khoá vẫn được (sửa lịch sử).
+  Test `disabled_users_are_blocked_in_hr`.
+- **Nút "Huỷ đơn" đã duyệt** (`leaveActions(r, viewer)`): chỉ Chủ quán, hoặc Quản lý **đã duyệt chính đơn đó**
+  (`decidedBy`) và còn `canDecide` — khớp `leave::cancel`.
+- **Xếp ca cho Chủ quán từ tài khoản Quản lý: để nguyên.** API xếp ca cho phép (Chủ quán xếp được mọi quán), nhưng
+  Quản lý không có API nào trả Chủ quán trong danh sách người (`GET /api/employees` ẩn Chủ quán với Quản lý — quyết
+  định Q4 / mục 9). Mở ra là đổi quyền xem hồ sơ (mức Lớn) chỉ để thêm một hàng; Chủ quán tự xếp ca mình được, và ca
+  Chủ quán đã có vẫn hiện trong lưới (hàng "chỉ hiện vì đã có ca").
+- Không làm (đã chốt): tính lại lượt chấm cũ khi đổi du di.
