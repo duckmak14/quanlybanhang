@@ -231,4 +231,19 @@ export const endpoints = {
     shop: (shopId: string) => `/api/shops/${shopId}/timesheet`,
     me: '/api/me/timesheet',
   },
+  /** Báo cáo bán hàng + kho (Quản lý trở lên): `?from=&to=` ngày kinh doanh (≤ 366 ngày), `shopId` bỏ trống = mọi quán. */
+  reports: {
+    summary: '/api/reports/summary',
+    /** Thêm `granularity=day|hour`. */
+    timeline: '/api/reports/timeline',
+    channels: '/api/reports/channels',
+    payments: '/api/reports/payments',
+    /** Thêm `groupBy=item|variant|category`. */
+    items: '/api/reports/items',
+    losses: '/api/reports/losses',
+    /** Food cost. */
+    foodCost: '/api/reports/food-cost',
+    /** Kho nhập – xuất – tồn. */
+    stock: '/api/reports/stock',
+  },
 };

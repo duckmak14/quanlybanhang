@@ -29,6 +29,7 @@ export const paths = {
     kitchen: `${ROOTS.DASHBOARD}/kitchen`,
     shift: `${ROOTS.DASHBOARD}/shift`,
     orders: `${ROOTS.DASHBOARD}/orders`,
+    reports: `${ROOTS.DASHBOARD}/reports`,
     // Kho (Giai đoạn 3a)
     inventory: {
       ingredients: `${ROOTS.DASHBOARD}/inventory/ingredients`,
