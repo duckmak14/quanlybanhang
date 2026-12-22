@@ -73,12 +73,24 @@ describe('cờ chưa có giá vốn', () => {
     expect(costStatus({ quantity: 3, missingCostQuantity: 0 })).toBe('ok');
     expect(costStatus({ quantity: 3, missingCostQuantity: 1 })).toBe('partial');
     expect(costStatus({ quantity: 3, missingCostQuantity: 3 })).toBe('missing');
-    expect(costNote({ quantity: 5, missingCostQuantity: 2 })).toBe('Thiếu giá vốn 2/5 phần');
+    expect(costNote({ quantity: 5, missingCostQuantity: 2 })).toBe('Chưa có giá vốn 2/5 phần');
     expect(costNote({ quantity: 2, missingCostQuantity: 2 })).toBe('Chưa có giá vốn');
     expect(costNote({ quantity: 2, missingCostQuantity: 0 })).toBe('');
     expect(
       countMissingCost([{ missingCostQuantity: 0 }, { missingCostQuantity: 1 }, { missingCostQuantity: 4 }])
     ).toBe(2);
+  });
+
+  it('thiếu giá một số nguyên liệu', () => {
+    // Mọi phần đều thiếu giá nguyên liệu (đã có giá vốn một phần) → vẫn là "một phần", không phải "chưa có".
+    expect(costStatus({ quantity: 2, missingCostQuantity: 2, partialCostQuantity: 2 })).toBe('partial');
+    expect(costNote({ quantity: 2, missingCostQuantity: 2, partialCostQuantity: 2 })).toBe(
+      'Thiếu giá nguyên liệu 2/2 phần'
+    );
+    expect(costNote({ quantity: 5, missingCostQuantity: 3, partialCostQuantity: 1 })).toBe(
+      'Chưa có giá vốn 2/5 phần · Thiếu giá nguyên liệu 1/5 phần'
+    );
+    expect(costStatus({ quantity: 3, missingCostQuantity: 0, partialCostQuantity: 0 })).toBe('ok');
   });
 });
 

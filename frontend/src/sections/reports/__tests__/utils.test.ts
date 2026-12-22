@@ -22,6 +22,7 @@ import {
   toReportFilter,
   toReportSearch,
   matchQuickRange,
+  reportShopScope,
   parseReportSearch,
   formatCompactMoney,
 } from '../utils';
@@ -113,6 +114,33 @@ describe('lọc trên URL', () => {
     });
     expect(parseReportSearch('?shop=s1', today, manager).shop).toBe('s2');
     expect(parseReportSearch('', today, { shops: [], allowAll: false }).shop).toBe('');
+  });
+
+  it('Quản lý từ 2 quán: thêm "Mọi quán của tôi", mặc định vẫn quán đầu', () => {
+    const two = [{ id: 's1' }, { id: 's2' }];
+    const scope = reportShopScope('Manager', two);
+    expect(scope).toMatchObject({
+      allowAll: true,
+      defaultAll: false,
+      allLabel: 'Mọi quán của tôi',
+    });
+    expect(parseReportSearch('', today, scope).shop).toBe('s1');
+    expect(parseReportSearch('?shop=all', today, scope).shop).toBe('all');
+    expect(toReportFilter({ range: { from: today, to: today }, shop: 'all' })).toEqual({
+      from: today,
+      to: today,
+    });
+    // Một quán: không có lựa chọn gộp.
+    expect(reportShopScope('Manager', [{ id: 's2' }]).allowAll).toBe(false);
+    expect(
+      parseReportSearch('?shop=all', today, reportShopScope('Manager', [{ id: 's2' }])).shop
+    ).toBe('s2');
+    expect(reportShopScope('Owner', two)).toMatchObject({
+      allowAll: true,
+      defaultAll: true,
+      allLabel: 'Mọi quán',
+    });
+    expect(parseReportSearch('', today, reportShopScope('Owner', two)).shop).toBe('all');
   });
 
   it('ghi rồi đọc lại ra cùng trạng thái', () => {

@@ -143,6 +143,11 @@ export function FoodCostTab({ filter, csv }: TabProps) {
       align: 'right',
     },
     { label: 'Số lượng chưa có giá vốn', value: (r) => r.missingCostQuantity, csvOnly: true },
+    {
+      label: 'Trong đó thiếu giá nguyên liệu',
+      value: (r) => r.partialCostQuantity,
+      csvOnly: true,
+    },
     { label: 'Ghi chú', value: (r) => costNote(r), csvOnly: true },
   ];
 
@@ -158,13 +163,23 @@ export function FoodCostTab({ filter, csv }: TabProps) {
       <Alert severity="info" variant="outlined">
         <b>Theo công thức</b> = nguyên liệu trừ kho khi bán (theo công thức lúc bán) của các đơn đã thanh toán
         trong kỳ. <b>Thực tế</b> = theo công thức + hàng huỷ + thiếu khi kiểm kê (thừa thì trừ đi). <b>Food
-        cost %</b> = giá vốn ÷ doanh thu của phần món đã có giá vốn.
+        cost %</b> = giá vốn ÷ doanh thu của phần món đã có giá vốn (đủ giá mọi nguyên liệu). <b>Lãi gộp</b> =
+        doanh thu − giá vốn, trong đó phần bán ra chưa có giá vốn (kể cả thiếu giá một số nguyên liệu) tính với
+        giá vốn 0 đ — nên lãi gộp cao hơn thực khi còn phần này.
       </Alert>
 
       {s.missingCostRevenue > 0 && (
         <Alert severity="warning">
           {num(missing)} món có phần bán ra <b>chưa có giá vốn</b> (doanh thu {formatMoney(s.missingCostRevenue)})
           — chưa có công thức lúc bán hoặc nguyên liệu chưa có giá. Phần này không tính vào food cost %.
+          {s.partialCostRevenue > 0 && (
+            <>
+              {' '}
+              Trong đó {formatMoney(s.partialCostRevenue)} doanh thu là món đã có công thức nhưng{' '}
+              <b>thiếu giá một số nguyên liệu</b> ở quán lúc bán (giá vốn đã ghi {formatMoney(s.partialCost)}
+              , chưa đủ) — nhập kho nguyên liệu đó để có giá vốn.
+            </>
+          )}{' '}
           Thêm công thức ở Kho › Công thức.
         </Alert>
       )}
@@ -193,7 +208,11 @@ export function FoodCostTab({ filter, csv }: TabProps) {
         <StatCard
           label="Lãi gộp"
           value={formatMoney(s.grossProfit)}
-          hint={`Theo công thức · thực tế ${formatMoney(s.actualGrossProfit)}`}
+          hint={
+            s.missingCostRevenue > 0
+              ? `Theo công thức · thực tế ${formatMoney(s.actualGrossProfit)} · phần chưa có giá vốn tính 0 đ`
+              : `Theo công thức · thực tế ${formatMoney(s.actualGrossProfit)}`
+          }
         />
         <StatCard
           label="Thực tế − công thức"

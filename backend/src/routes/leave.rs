@@ -245,15 +245,15 @@ pub async fn create(
 
     let mut tx = db::tenant_tx(&state.pool, current.tenant_id).await?;
     // Khoá dòng người nghỉ: kiểm trùng đơn rồi ghi không bị chen.
-    let target: Option<(String, bool)> = sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT u.role, {CAN_DECIDE} FROM users u WHERE u.id = $3 FOR UPDATE"
+    let target: Option<(String, bool, bool)> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT u.role, {CAN_DECIDE}, u.disabled_at IS NOT NULL FROM users u WHERE u.id = $3 FOR UPDATE"
     )))
     .bind(current.id)
     .bind(&current.role)
     .bind(user_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((_, can_decide)) = target else {
+    let Some((_, can_decide, disabled)) = target else {
         return Err(AppError::NotFound("Không tìm thấy nhân viên.".to_owned()));
     };
     if on_behalf && !can_decide {
@@ -262,6 +262,10 @@ pub async fn create(
         } else {
             AppError::NotFound("Không tìm thấy nhân viên.".to_owned())
         });
+    }
+    // Người đã khoá (nghỉ việc) không có đơn mới; tự tạo thì đã bị chặn ở đăng nhập.
+    if disabled {
+        return Err(AppError::UserDisabled);
     }
     if !on_behalf {
         let today: NaiveDate =

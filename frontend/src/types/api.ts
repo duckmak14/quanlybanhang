@@ -1183,8 +1183,15 @@ export type FoodCostSummary = {
   revenue: number;
   /** Doanh thu của các dòng đã có giá vốn (mẫu số của tỷ lệ). */
   costedRevenue: number;
-  /** Doanh thu của dòng chưa có giá vốn (chưa có công thức lúc bán / nguyên liệu chưa có giá). */
+  /**
+   * Doanh thu của dòng chưa có giá vốn (chưa có công thức lúc bán / nguyên liệu chưa có giá / thiếu giá một số
+   * nguyên liệu).
+   */
   missingCostRevenue: number;
+  /** Phần của `missingCostRevenue` thuộc dòng có công thức nhưng thiếu giá một số nguyên liệu. */
+  partialCostRevenue: number;
+  /** Giá vốn đã ghi của các dòng thiếu một phần — không vào giá vốn, tỷ lệ, lãi gộp. */
+  partialCost: number;
   /** Giá vốn theo công thức. */
   theoreticalCost: number;
   /** Huỷ hàng trong kỳ (dương = mất), đã trừ phiếu huỷ bị huỷ. */
@@ -1209,8 +1216,10 @@ export type FoodCostItem = {
   revenue: number;
   costedRevenue: number;
   cost: number;
-  /** > 0: món có phần bán ra chưa có giá vốn (gắn cờ, không tính vào tỷ lệ). */
+  /** > 0: món có phần bán ra chưa có giá vốn (gắn cờ, không tính vào tỷ lệ), kể cả `partialCostQuantity`. */
   missingCostQuantity: number;
+  /** Phần của `missingCostQuantity` có công thức nhưng thiếu giá một số nguyên liệu (giá vốn 0 / chưa có ở quán). */
+  partialCostQuantity: number;
   costRatio: number | null;
   /** `revenue − cost`. */
   grossProfit: number;

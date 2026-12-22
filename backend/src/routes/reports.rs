@@ -183,7 +183,8 @@ pub async fn summary(
 pub struct TimelinePoint {
     /// `granularity = day`: ngày kinh doanh; `hour`: `null`.
     pub date: Option<NaiveDate>,
-    /// `granularity = hour`: giờ địa phương 0–23 của lúc trả, cộng dồn cả kỳ; `day`: `null`.
+    /// `granularity = hour`: giờ địa phương 0–23 của lúc trả, cộng dồn cả kỳ; `day`: `null`. Thứ tự bắt đầu từ mốc
+    /// `day_start_hour` (vd. 4 → 4…23, 0…3): đơn trước mốc thuộc cuối ngày kinh doanh.
     pub hour: Option<i32>,
     pub revenue: i64,
     pub orders: i64,
@@ -229,7 +230,9 @@ pub async fn timeline(
              ) \
              SELECT NULL::date AS date, g.h AS hour, COALESCE(p.revenue, 0)::bigint AS revenue, \
                COALESCE(p.orders, 0)::bigint AS orders \
-             FROM generate_series(0, 23) AS g(h) LEFT JOIN p ON p.h = g.h ORDER BY g.h"
+             FROM generate_series(0, 23) AS g(h) LEFT JOIN p ON p.h = g.h \
+             CROSS JOIN (SELECT day_start_hour FROM tenants WHERE id = app_tenant_id()) ds \
+             ORDER BY (g.h - ds.day_start_hour + 24) % 24"
         )
     };
     let points = sqlx::query_as(sqlx::AssertSqlSafe(sql))

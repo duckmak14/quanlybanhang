@@ -488,8 +488,9 @@ pub async fn create(
     let mut tx = db::tenant_tx(&state.pool, current.tenant_id).await?;
     require_shop(&mut tx, &current, shop_id, ShopAccess::Manage).await?;
     forbid_self(&current, body.user_id)?;
-    let user: Option<(String, bool)> = sqlx::query_as(
-        "SELECT u.role, EXISTS (SELECT 1 FROM user_shops us WHERE us.user_id = u.id AND us.shop_id = $2) \
+    let user: Option<(String, bool, bool)> = sqlx::query_as(
+        "SELECT u.role, EXISTS (SELECT 1 FROM user_shops us WHERE us.user_id = u.id AND us.shop_id = $2), \
+           u.disabled_at IS NOT NULL \
          FROM users u WHERE u.id = $1 FOR UPDATE",
     )
     .bind(body.user_id)
@@ -498,7 +499,10 @@ pub async fn create(
     .await?;
     match user {
         None => return Err(bad("Không tìm thấy nhân viên.")),
-        Some((role, assigned)) if role != OWNER && !assigned => return Err(bad("Nhân viên không được gán quán này.")),
+        Some((_, _, true)) => return Err(AppError::UserDisabled),
+        Some((role, assigned, _)) if role != OWNER && !assigned => {
+            return Err(bad("Nhân viên không được gán quán này."))
+        }
         Some(_) => {}
     }
     if let Some(shift_id) = body.shift_id {

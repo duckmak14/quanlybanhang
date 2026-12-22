@@ -14,7 +14,7 @@
 use crate::audit::{self, Entry};
 use crate::auth::{CurrentUser, OWNER};
 use crate::db::{self, Tx};
-use crate::error::{unique_as, AppError, AppResult};
+use crate::error::{unique_as, AppError, AppResult, USER_DISABLED_MESSAGE};
 use crate::routes::shops::{require_shop, ShopAccess};
 use crate::state::AppState;
 use crate::validate::{self, bad};
@@ -360,7 +360,7 @@ async fn assignee_problem(tx: &mut Tx, shop_id: Uuid, user_id: Uuid) -> AppResul
     .await?;
     Ok(match row {
         None => Some("Không tìm thấy nhân viên."),
-        Some((_, true, _)) => Some("Tài khoản đã bị khoá."),
+        Some((_, true, _)) => Some(USER_DISABLED_MESSAGE),
         Some((role, _, assigned)) if role != OWNER && !assigned => Some("Nhân viên không được gán quán này."),
         Some(_) => None,
     })
@@ -439,7 +439,11 @@ async fn check_slot(
     exclude: Option<Uuid>,
 ) -> AppResult<(DateTime<Utc>, DateTime<Utc>)> {
     if let Some(problem) = assignee_problem(tx, shop_id, p.user_id).await? {
-        return Err(bad(problem));
+        return Err(if problem == USER_DISABLED_MESSAGE {
+            AppError::UserDisabled
+        } else {
+            bad(problem)
+        });
     }
     let (starts, ends) = to_utc(tx, p).await?;
     if let Some(message) = overlap(tx, p.user_id, exclude, starts, ends).await? {

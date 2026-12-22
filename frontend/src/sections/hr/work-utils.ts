@@ -325,15 +325,22 @@ export type LeaveAction = 'approve' | 'reject' | 'withdraw' | 'cancel';
 
 /**
  * Thao tác người xem làm được với đơn (Q27): rút khi chờ duyệt (người nghỉ / người tạo hộ); duyệt / từ chối khi chờ
- * duyệt và `canDecide`; huỷ đơn đã duyệt khi `canDecide` (backend còn chặn: chỉ Chủ quán hoặc người đã duyệt).
+ * duyệt và `canDecide`; huỷ đơn đã duyệt chỉ khi là Chủ quán, hoặc Quản lý đã duyệt chính đơn đó và còn `canDecide`
+ * (khớp backend `leave::cancel`).
  */
-export function leaveActions(r: LeaveRequest, viewerId: string): LeaveAction[] {
+export function leaveActions(
+  r: LeaveRequest,
+  viewer: { id: string; role: UserRole }
+): LeaveAction[] {
+  const viewerId = viewer.id;
   const out: LeaveAction[] = [];
   if (r.status === 'pending') {
     if (r.canDecide) out.push('approve', 'reject');
     if (r.userId === viewerId || r.createdBy === viewerId) out.push('withdraw');
   }
-  if (r.status === 'approved' && r.canDecide) out.push('cancel');
+  const isOwner = viewer.role === 'Owner';
+  const approvedByViewer = r.decidedBy === viewerId && r.canDecide;
+  if (r.status === 'approved' && (isOwner || approvedByViewer)) out.push('cancel');
   return out;
 }
 

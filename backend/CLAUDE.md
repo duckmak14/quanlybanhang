@@ -31,7 +31,7 @@ cargo clippy --all-targets -- -D warnings
 
 ## Quy ước
 - Comment, log, thông báo lỗi trả cho người dùng: **tiếng Việt**.
-- Lỗi API luôn qua `AppError`; frontend đọc `message` (và `code`: `must_change_password`, `tenant_inactive`).
+- Lỗi API luôn qua `AppError`; frontend đọc `message` (và `code`: `must_change_password`, `tenant_inactive`, `user_disabled`).
   Không trả chi tiết lỗi nội bộ (`Internal` → "Lỗi hệ thống.").
 - Truy vấn dùng `sqlx::query` / `query_as` dạng chuỗi, không dùng macro kiểm tra lúc compile — build không cần DB.
 - Handler cửa hàng: extractor `CurrentUser` → `db::tenant_tx(&state.pool, current.tenant_id)` → truy vấn → `audit::record`

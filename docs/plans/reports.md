@@ -231,3 +231,27 @@ Frontend: `endpoints.reports.*`, hook `useReportSummary / Timeline / Channels / 
 - **Ghi nhận (không sửa)**: dòng bán "đã có giá vốn" = giá vốn ≠ 0 (mục 9), nên món có công thức nhưng **một** nguyên
   liệu chưa có giá ở quán đó (ví dụ ly nhựa chưa nhập ở quán 2) vẫn tính là có giá vốn, chỉ thiếu phần nguyên liệu đó
   → food cost % thấp hơn thực. Muốn gắn cờ thì backend cần biết "thiếu giá một phần" — để việc sau nếu cần.
+
+## 12. Sửa sau 4a/6a (nhánh `claude/fix-hr-reports-gaps-697e13`, không migration, không dependency)
+- **Food cost thiếu giá một phần** (ghi nhận ở mục 11): dòng bán có nguyên liệu xuất `sale` với `value_delta = 0` (giá vốn
+  bình quân 0 / chưa có ở quán lúc bán) là **thiếu giá một phần**, xử lý như dòng "chưa có giá vốn": không vào `cost`,
+  `costedRevenue`, tỷ lệ; cộng vào `missingCostQuantity` / `missingCostRevenue`. JSON thêm: món `partialCostQuantity`;
+  `summary.partialCostRevenue`, `summary.partialCost` (giá vốn đã ghi của các dòng đó, chỉ để biết, không vào giá vốn /
+  lãi gộp). Hệ quả: `theoreticalCost` có thể nhỏ hơn cột xuất bán của báo cáo Kho đúng bằng `partialCost`. Giới hạn: một
+  nguyên liệu rất rẻ, định lượng rất nhỏ làm tròn ra 0 đ cũng bị coi là thiếu giá (hiếm). Frontend: nhãn "Thiếu giá
+  nguyên liệu a/b phần" (vàng), "Chưa có giá vốn a/b phần"; món mọi phần thiếu giá nguyên liệu là "một phần", không
+  phải "chưa có"; cảnh báo nêu số doanh thu thiếu giá nguyên liệu; CSV thêm cột. Test `food_cost_flags_lines_with_
+  partial_ingredient_cost`, unit `food_cost_partial_lines_are_missing_and_excluded_from_ratio`.
+- **Chú thích lãi gộp**: đầu tab Food cost ghi lãi gộp = doanh thu − giá vốn, phần chưa có giá vốn (kể cả thiếu giá
+  một phần) tính giá vốn 0 đ nên lãi gộp cao hơn thực; food cost % chỉ trên phần đủ giá. Thẻ Lãi gộp nhắc lại khi có.
+- **Theo giờ — đã chốt hiển thị**: vẫn xếp theo **giờ địa phương** của `paid_at` (0–23, cộng dồn), nhưng thứ tự điểm
+  bắt đầu từ mốc `day_start_hour` (mốc 4 → 4…23, 0…3) để đơn sau nửa đêm, trước mốc, nằm **cuối** ngày kinh doanh.
+  Backend sắp sẵn (`ORDER BY (h − day_start_hour + 24) % 24`); frontend vẽ đúng thứ tự trả về, tiêu đề ghi "bắt đầu
+  04h — đầu ngày kinh doanh".
+- **Quản lý xem gộp**: Quản lý có từ 2 quán được gán có thêm "Mọi quán của tôi" (`reportShopScope`), gọi API bỏ
+  `shopId` (backend đã gộp quán được gán); mặc định vẫn quán đầu. Một quán: không có lựa chọn gộp.
+- Không làm (đã chốt): báo cáo kho thêm dòng nguyên liệu chưa có biến động.
+- Chạy thử backend thật (DB dev, cửa hàng `fixhr157`): khoá nhân viên → check-in 401, xếp ca / thêm lượt / đơn hộ 400
+  `user_disabled`; trà sữa có công thức sữa + ly, chỉ nhập sữa, bán 2 ly → `partialCostQuantity 2`, `partialCost 6.000`,
+  tỷ lệ `null`; theo giờ bắt đầu 4, đơn 16h đúng cột; Quản lý 2 quán bỏ `shopId` → 200. Giao diện tab Food cost / Theo
+  giờ ở khổ máy tính và 375 px.

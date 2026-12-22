@@ -46,6 +46,7 @@ import {
   type ReportTab,
   type DateRange,
   matchQuickRange,
+  reportShopScope,
   type ReportState,
   parseReportSearch,
 } from '../utils';
@@ -66,7 +67,8 @@ const TAB_VIEWS: Record<ReportTab, (props: TabProps) => React.ReactNode> = {
 /**
  * Báo cáo (docs/plans/reports.md, Giai đoạn 6a): thanh lọc chung (kỳ theo ngày kinh doanh, quán) lưu trên URL
  * `?tab=&from=&to=&shop=` để chia sẻ / tải lại; mỗi tab: thẻ số + biểu đồ + bảng + xuất CSV.
- * Chủ quán xem từng quán hoặc "Mọi quán"; Quản lý chỉ quán được gán; Nhân viên không xem (backend cũng chặn).
+ * Chủ quán xem từng quán hoặc "Mọi quán"; Quản lý chỉ quán được gán (từ 2 quán: thêm "Mọi quán của tôi");
+ * Nhân viên không xem (backend cũng chặn).
  */
 export function ReportsView() {
   const settings = useSettingsContext();
@@ -81,10 +83,9 @@ export function ReportsView() {
   const today = businessToday(new Date(), timezone, user?.tenant.dayStartHour ?? 4);
   const shops = useMemo(() => user?.shops ?? [], [user]);
 
-  const state = useMemo(
-    () => parseReportSearch(search, today, { shops, allowAll: isOwner }),
-    [search, today, shops, isOwner]
-  );
+  const scope = useMemo(() => reportShopScope(user?.role, shops), [user?.role, shops]);
+
+  const state = useMemo(() => parseReportSearch(search, today, scope), [search, today, scope]);
 
   const update = useCallback(
     (patch: Partial<ReportState>) => {
@@ -95,7 +96,9 @@ export function ReportsView() {
 
   const filter = canView ? toReportFilter(state) : null;
   const shopLabel =
-    state.shop === ALL_SHOPS ? 'Mọi quán' : (shops.find((s) => s.id === state.shop)?.name ?? '');
+    state.shop === ALL_SHOPS
+      ? scope.allLabel
+      : (shops.find((s) => s.id === state.shop)?.name ?? '');
   const TabView = TAB_VIEWS[state.tab];
 
   return (
@@ -118,7 +121,8 @@ export function ReportsView() {
             onRange={(range) => update({ range })}
             shop={state.shop}
             shops={shops}
-            allowAll={isOwner}
+            allowAll={scope.allowAll}
+            allLabel={scope.allLabel}
             onShop={(shop) => update({ shop })}
           />
 
@@ -158,6 +162,7 @@ function FilterBar({
   shop,
   shops,
   allowAll,
+  allLabel,
   onShop,
 }: {
   today: string;
@@ -166,6 +171,7 @@ function FilterBar({
   shop: string;
   shops: { id: string; name: string }[];
   allowAll: boolean;
+  allLabel: string;
   onShop: (shop: string) => void;
 }) {
   const quick = matchQuickRange(range, today);
@@ -226,7 +232,7 @@ function FilterBar({
               onChange={(e) => onShop(e.target.value)}
               sx={{ minWidth: 220 }}
             >
-              {allowAll && <MenuItem value={ALL_SHOPS}>Mọi quán</MenuItem>}
+              {allowAll && <MenuItem value={ALL_SHOPS}>{allLabel}</MenuItem>}
               {shops.map((s) => (
                 <MenuItem key={s.id} value={s.id}>
                   {s.name}
