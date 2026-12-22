@@ -7,7 +7,8 @@ mod orders;
 mod payments;
 mod platform;
 mod recipes;
-mod shops;
+mod reports;
+pub(crate) mod shops;
 mod stations;
 mod stock;
 mod stock_docs;
@@ -115,6 +116,13 @@ fn api() -> Router<AppState> {
         )
         .route("/stock-docs/{id}/complete", post(stock_docs::complete))
         .route("/stock-docs/{id}/cancel", post(stock_docs::cancel))
+        // Báo cáo bán hàng (docs/plans/reports.md, T1).
+        .route("/reports/summary", get(reports::summary))
+        .route("/reports/timeline", get(reports::timeline))
+        .route("/reports/channels", get(reports::channels))
+        .route("/reports/payments", get(reports::payments))
+        .route("/reports/items", get(reports::items))
+        .route("/reports/losses", get(reports::losses))
         .route("/audit-log", get(audit_log::list))
         // Nền tảng.
         .route("/platform/auth/login", post(platform::login))

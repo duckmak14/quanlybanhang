@@ -26,10 +26,12 @@ import type {
   Ingredient,
   AuditEntry,
   ShopTables,
+  ReportRows,
   OptionGroup,
   DiningTable,
   ServiceMode,
   WasteReason,
+  ReportItems,
   RecipeTarget,
   DiscountKind,
   MenuCategory,
@@ -37,10 +39,18 @@ import type {
   ReceiptPrint,
   KitchenBoard,
   StockDocKind,
+  ReportFilter,
+  ReportLosses,
   StockMovement,
+  ReportSummary,
+  ReportGroupBy,
   StockDocDetail,
   StockDocStatus,
+  ReportTimeline,
   DeliveryChannel,
+  ReportChannelRow,
+  ReportPaymentRow,
+  ReportGranularity,
   WithTemporaryPassword,
 } from 'src/types/api';
 
@@ -710,4 +720,66 @@ export async function completeStockDoc(id: string) {
 export async function cancelStockDoc(id: string, reason: string) {
   const res = await axios.post<StockDocDetail>(endpoints.stockDocs.cancel(id), { reason });
   return res.data;
+}
+
+// ----------------------------------------------------------------------
+// Báo cáo bán hàng (Quản lý trở lên; `enabled = false` với Nhân viên để không gọi API, tránh 403).
+
+function reportKey(url: string, filter: ReportFilter | null, extra: Record<string, string> = {}) {
+  if (!filter) return null;
+  return withQuery(url, { from: filter.from, to: filter.to, shopId: filter.shopId, ...extra });
+}
+
+/** Tổng quan + so với kỳ trước + từng quán. */
+export function useReportSummary(filter: ReportFilter | null) {
+  const { data, error, isLoading } = useSWR<ReportSummary>(
+    reportKey(endpoints.reports.summary, filter),
+    fetcher
+  );
+  return { summary: data ?? null, error, isLoading };
+}
+
+/** Doanh thu theo ngày (đủ mọi ngày của kỳ) hoặc theo giờ (0–23, cộng dồn). */
+export function useReportTimeline(filter: ReportFilter | null, granularity: ReportGranularity) {
+  const { data, error, isLoading } = useSWR<ReportTimeline>(
+    reportKey(endpoints.reports.timeline, filter, { granularity }),
+    fetcher
+  );
+  return { timeline: data ?? null, error, isLoading };
+}
+
+/** Theo loại đơn + kênh giao hàng. */
+export function useReportChannels(filter: ReportFilter | null) {
+  const { data, error, isLoading } = useSWR<ReportRows<ReportChannelRow>>(
+    reportKey(endpoints.reports.channels, filter),
+    fetcher
+  );
+  return { rows: data?.rows ?? [], error, isLoading };
+}
+
+/** Theo phương thức thanh toán (luôn đủ 3 dòng). */
+export function useReportPayments(filter: ReportFilter | null) {
+  const { data, error, isLoading } = useSWR<ReportRows<ReportPaymentRow>>(
+    reportKey(endpoints.reports.payments, filter),
+    fetcher
+  );
+  return { rows: data?.rows ?? [], error, isLoading };
+}
+
+/** Món bán chạy theo món / size / danh mục. */
+export function useReportItems(filter: ReportFilter | null, groupBy: ReportGroupBy) {
+  const { data, error, isLoading } = useSWR<ReportItems>(
+    reportKey(endpoints.reports.items, filter, { groupBy }),
+    fetcher
+  );
+  return { rows: data?.rows ?? [], error, isLoading };
+}
+
+/** Chống thất thoát: huỷ món, huỷ đơn / hoá đơn, giảm giá, in lại, chênh lệch ca, tổng theo người. */
+export function useReportLosses(filter: ReportFilter | null) {
+  const { data, error, isLoading } = useSWR<ReportLosses>(
+    reportKey(endpoints.reports.losses, filter),
+    fetcher
+  );
+  return { losses: data ?? null, error, isLoading };
 }

@@ -709,3 +709,178 @@ export type StockDoc = {
 
 /** Một phiếu (GET / POST / PATCH /api/stock-docs/...): kèm dòng. */
 export type StockDocDetail = StockDoc & { lines: StockDocLine[] };
+
+// ----------------------------------------------------------------------
+// Báo cáo bán hàng (docs/plans/reports.md, T1). Tiền: đồng; ngày: ngày kinh doanh `yyyy-mm-dd`.
+
+/** Tham số chung: kỳ `[from, to]` (≤ 366 ngày); `shopId` bỏ trống = mọi quán người dùng xem được. */
+export type ReportFilter = { from: string; to: string; shopId?: string | null };
+
+export type ReportShopSummary = {
+  shopId: string;
+  shopCode: string;
+  shopName: string;
+  revenue: number;
+  orders: number;
+  averageOrder: number;
+  grossSales: number;
+  lineDiscount: number;
+  orderDiscount: number;
+  cancelledOrders: number;
+  cancelledAmount: number;
+  voidedOrders: number;
+  voidedAmount: number;
+};
+
+export type ReportSummary = {
+  from: string;
+  to: string;
+  /** Σ `total` đơn đã trả (theo ngày kinh doanh lúc trả). */
+  revenue: number;
+  orders: number;
+  averageOrder: number;
+  /** Tiền hàng trước giảm giá; `grossSales − discount = revenue`. */
+  grossSales: number;
+  lineDiscount: number;
+  orderDiscount: number;
+  discount: number;
+  /** Đơn chưa trả bị huỷ (ngày lúc huỷ). */
+  cancelledOrders: number;
+  cancelledAmount: number;
+  /** Hoá đơn đã trả bị huỷ (ngày lúc trả). */
+  voidedOrders: number;
+  voidedAmount: number;
+  previous: { from: string; to: string; revenue: number; orders: number; averageOrder: number };
+  /** % so với kỳ trước (1 chữ số thập phân); kỳ trước bằng 0 → `null`. */
+  revenueChange: number | null;
+  ordersChange: number | null;
+  averageOrderChange: number | null;
+  /** Từng quán trong phạm vi, kể cả quán không có đơn. */
+  byShop: ReportShopSummary[];
+};
+
+export type ReportGranularity = 'day' | 'hour';
+
+export type ReportTimelinePoint = {
+  /** `day`: ngày kinh doanh; `hour`: `null`. */
+  date: string | null;
+  /** `hour`: giờ địa phương 0–23 của lúc trả, cộng dồn cả kỳ; `day`: `null`. */
+  hour: number | null;
+  revenue: number;
+  orders: number;
+};
+
+export type ReportTimeline = { granularity: ReportGranularity; points: ReportTimelinePoint[] };
+
+export type ReportChannelRow = {
+  type: OrderType;
+  /** Chỉ đơn giao hàng. */
+  channel: DeliveryChannel | null;
+  orders: number;
+  revenue: number;
+  discount: number;
+};
+
+export type ReportPaymentRow = {
+  method: PaymentMethod;
+  payments: number;
+  paid: number;
+  refunded: number;
+  /** `paid − refunded`; Σ = doanh thu. */
+  net: number;
+};
+
+export type ReportRows<T> = { rows: T[] };
+
+export type ReportGroupBy = 'item' | 'variant' | 'category';
+
+export type ReportItemRow = {
+  /** Id của nhóm (món / size / danh mục). */
+  key: string;
+  itemId: string | null;
+  itemName: string | null;
+  variantId: string | null;
+  variantName: string | null;
+  categoryId: string;
+  categoryName: string;
+  quantity: number;
+  grossSales: number;
+  lineDiscount: number;
+  /** Phần giảm cả đơn chia cho dòng theo tỷ lệ tiền dòng. */
+  orderDiscount: number;
+  /** Σ mọi nhóm = doanh thu. */
+  revenue: number;
+};
+
+export type ReportItems = { groupBy: ReportGroupBy; rows: ReportItemRow[] };
+
+type ReportOrderRef = { orderId: string; orderCode: string; shopId: string; shopName: string };
+type ReportUserRef = { userId: string | null; userName: string | null; at: string };
+
+export type ReportVoidedLine = ReportOrderRef &
+  ReportUserRef & {
+    itemName: string;
+    variantName: string;
+    quantity: number;
+    amount: number;
+    reason: string | null;
+  };
+
+export type ReportCancelledOrder = ReportOrderRef &
+  ReportUserRef & {
+    status: 'cancelled' | 'voided';
+    total: number;
+    reason: string | null;
+  };
+
+export type ReportDiscount = ReportOrderRef &
+  ReportUserRef & {
+    target: 'line' | 'order';
+    itemName: string | null;
+    kind: 'percent' | 'amount';
+    value: number;
+    amount: number;
+    reason: string | null;
+  };
+
+export type ReportReprint = ReportOrderRef & ReportUserRef;
+
+export type ReportShift = {
+  shiftId: string;
+  shopId: string;
+  shopName: string;
+  openedByName: string;
+  openedAt: string;
+  /** Người chốt ca. */
+  userId: string | null;
+  userName: string | null;
+  closedAt: string;
+  expectedCash: number;
+  countedCash: number;
+  /** Âm: thiếu, dương: thừa. */
+  difference: number;
+  note: string | null;
+};
+
+export type ReportLossByUser = {
+  userId: string | null;
+  userName: string | null;
+  voidedLines: number;
+  voidedLinesAmount: number;
+  cancelledOrders: number;
+  cancelledAmount: number;
+  discounts: number;
+  discountAmount: number;
+  reprints: number;
+  shifts: number;
+  shiftDifference: number;
+};
+
+export type ReportLosses = {
+  voidedLines: ReportVoidedLine[];
+  cancelledOrders: ReportCancelledOrder[];
+  discounts: ReportDiscount[];
+  reprints: ReportReprint[];
+  shifts: ReportShift[];
+  byUser: ReportLossByUser[];
+};

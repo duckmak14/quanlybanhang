@@ -185,4 +185,15 @@ export const endpoints = {
     resetUserPassword: (tenantId: string, userId: string) =>
       `/api/platform/tenants/${tenantId}/users/${userId}/reset-password`,
   },
+  /** Báo cáo bán hàng (Quản lý trở lên): `?from=&to=` ngày kinh doanh (≤ 366 ngày), `shopId` bỏ trống = mọi quán. */
+  reports: {
+    summary: '/api/reports/summary',
+    /** Thêm `granularity=day|hour`. */
+    timeline: '/api/reports/timeline',
+    channels: '/api/reports/channels',
+    payments: '/api/reports/payments',
+    /** Thêm `groupBy=item|variant|category`. */
+    items: '/api/reports/items',
+    losses: '/api/reports/losses',
+  },
 };
