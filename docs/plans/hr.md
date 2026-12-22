@@ -1,6 +1,6 @@
 # Plan: Giai đoạn 4a — Nhân sự (hồ sơ, lịch làm, chấm công, nghỉ)
 
-Trạng thái: **chờ duyệt**. Nhánh `feat/hr` (tách từ `main` @ `33ca05f`). Thuộc lộ trình [`fnb.md`](fnb.md).
+Trạng thái: **đã duyệt** (mặc định Q1–Q33). Nhánh `feat/hr` (tách từ `main` @ `33ca05f`). Thuộc lộ trình [`fnb.md`](fnb.md).
 Mức **Lớn**: migration mới, quyền, dữ liệu cá nhân nhạy cảm. Tiền (Giai đoạn 5) không làm ở đây: Giai đoạn 4 chỉ
 **ghi nhận** công, muộn / sớm, vắng, nghỉ.
 
