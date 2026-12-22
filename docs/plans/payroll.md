@@ -1,6 +1,6 @@
 # Plan: Giai đoạn 5a — Lương (mức lương, phụ cấp, ứng, bảng lương tháng)
 
-Trạng thái: **chờ duyệt** (Q1–Q31 đã chốt theo mặc định khi hỏi). Nhánh `feat/payroll` (tách từ `main` @ `4c055e9`).
+Trạng thái: **đã duyệt 23/12/2026** (Q1–Q31 theo mặc định). Nhánh `feat/payroll` (đã gộp `main` @ `0bfbcbc`).
 Thuộc lộ trình [`fnb.md`](fnb.md). Mức **Lớn**: migration mới, quyền, dữ liệu tiền nhạy cảm.
 Lương **đọc** số liệu Giai đoạn 4a (`timesheet.rs`, bảng công tháng, đơn nghỉ) — không đổi cách tính công.
 
