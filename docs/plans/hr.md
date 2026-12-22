@@ -165,3 +165,35 @@ T1 → (T2 ∥ T3) → T4. Chỉ T1 tạo migration.
   `ShopInput.allowedIps?`.
 - Test tích hợp mới: `hr_tables_are_isolated`, `employee_profiles_hide_sensitive_fields`,
   `work_shifts_templates_overlap_and_copy_week`; helper `me_id`, `seed_attendance`, `new_work_shift`.
+
+## 10. Chi tiết T3 đã làm (frontend Nhân viên, Lịch làm, cài đặt)
+- **Menu "Nhân sự"** (mọi vai trò): Nhân viên `/dashboard/hr/employees`, Lịch làm `/dashboard/hr/schedule`
+  (`paths.dashboard.hr.*`). Chỗ chèn Chấm công / Đơn nghỉ / Bảng công đánh dấu bằng comment trong
+  `config-navigation.tsx` — T4 thêm path + mục khi có màn (không để link chết).
+- **Nhân viên** (`sections/hr/view/employee-list-view.tsx`, `employee-dialog.tsx`): danh sách theo những gì server trả
+  (Q4), tìm tên / chức danh / SĐT, ẩn người đã khoá. Hồ sơ: Chủ quán sửa mọi trường kể cả CCCD / ngân hàng, chỉ gửi
+  trường đã đổi (không gửi lại CCCD / STK khi không sửa); SĐT của chính Chủ quán sửa qua `PATCH /api/me/profile`, SĐT
+  người khác vẫn ở màn Người dùng. Quản lý chỉ xem. Người xem hồ sơ mình (Quản lý / Nhân viên) tự sửa SĐT, địa chỉ,
+  liên hệ khẩn cấp. Phép năm (Chủ quán): chọn năm (năm trước / nay / sau), đặt số riêng hoặc "Về mặc định". Hồ sơ chỉ
+  trả phép **năm hiện tại** — năm khác chỉ hiện sau khi đặt (backend chưa có API đọc phép năm khác; T4 / Giai đoạn 5
+  có thể thêm nếu cần).
+- **Lịch làm** (`view/schedule-view.tsx`, `schedule-dialogs.tsx`): lưới tuần (thứ Hai → CN, ngày theo múi giờ cửa
+  hàng), hàng = người xếp được vào quán (chưa khoá, gán quán hoặc Chủ quán) + người đã có ca trong tuần; cột hôm nay
+  tô nền; tổng giờ dự kiến mỗi người (trừ nghỉ, bỏ ca nghỉ có đơn). Khổ < md: chọn ngày + danh sách theo ngày.
+  Ca nghỉ có đơn nền cam, gạch giờ; ca đã chấm công có dấu tích, hộp sửa khoá người / ngày, không có nút xoá.
+  Xếp ca từ ca mẫu (chỉ gửi `templateId`) hoặc giờ tự đặt; sửa chỉ gửi trường đổi; xoá bấm hai lần. Lỗi backend
+  (trùng giờ kể cả quán khác, ca đã chấm công…) hiện ngay trong hộp. Chép tuần trước → tuần đang xem, hiện bảng ca bỏ
+  qua kèm lý do. Ca mẫu: mọi người xem, Quản lý+ thêm / sửa / ngừng. Nhân viên chỉ xem cả lịch quán (Q15); vì
+  Nhân viên chỉ đọc được hồ sơ mình, hàng của người khác lấy tên từ ca.
+- **Cài đặt**: thẻ "Nhân sự" trong Cài đặt cửa hàng (du di 0–60, chấm sớm 0–240, phép mặc định 0–60 bước 0,5).
+  `allowedIps` trong hộp sửa / thêm quán (mỗi dòng một IP, ≤ 5, kiểm IPv4 / IPv6, bỏ trùng). **Không có nút "lấy IP
+  hiện tại"**: backend chưa có API trả IP người gọi, và không gọi dịch vụ ngoài — Chủ quán nhập tay. Nếu muốn có nút,
+  cần thêm ví dụ `GET /api/me/ip` (dùng lại cách lấy IP của `throttle`).
+- **Nhật ký**: nhãn `employee.update`, `leave_allowance.update`, `shift_template.*`, `shift.*` (kể cả `copy_week`),
+  loại đối tượng `employee` / `shift_template` / `shift`, tên trường hồ sơ / ca / cài đặt.
+- Hàm thuần + test: `sections/hr/utils.ts` (tuần, hôm nay theo múi giờ, giờ qua đêm, lưới tuần, kiểm hồ sơ / ca mẫu /
+  IP / số ngày phép, lấy trường đã đổi). Không sửa `types/api.ts`, `utils/axios.ts`, `api/tenant.ts`.
+- Đã chạy với backend thật (T1, DB dev, cửa hàng thử `t3ns9820`): hồ sơ + CCCD / STK + phép năm (Chủ quán), tự sửa
+  liên hệ (Nhân viên, khổ 390 px), Quản lý không nhận `sensitive`, ca mẫu qua đêm, xếp ca, lỗi trùng giờ hiện trong hộp,
+  sửa / xoá ca, chép tuần có ca bỏ qua (trùng giờ ở quán khác), cài đặt nhân sự, IP quán, nhật ký. **Chưa thử với dữ liệu
+  thật**: ô "nghỉ có đơn" và ca "đã chấm công" (cần đơn nghỉ / lượt chấm của T2) — T4 kiểm lại khi có API.

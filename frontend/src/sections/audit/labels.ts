@@ -32,6 +32,14 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   'table.create': 'Tạo bàn',
   'table.update': 'Sửa bàn',
   'table.reorder': 'Sắp xếp bàn',
+  'employee.update': 'Sửa hồ sơ nhân viên',
+  'leave_allowance.update': 'Sửa phép năm',
+  'shift_template.create': 'Tạo ca mẫu',
+  'shift_template.update': 'Sửa ca mẫu',
+  'shift.create': 'Xếp ca',
+  'shift.update': 'Sửa ca làm',
+  'shift.delete': 'Xoá ca làm',
+  'shift.copy_week': 'Chép lịch tuần',
 };
 
 /** Nguồn khác `web`: ghi chú dưới tên người làm. */
@@ -51,6 +59,9 @@ export const AUDIT_TARGET_TYPES: Record<string, string> = {
   area: 'Khu vực',
   table: 'Bàn',
   station: 'Trạm',
+  employee: 'Nhân viên',
+  shift_template: 'Ca mẫu',
+  shift: 'Ca làm',
 };
 
 const LOGIN_FAILED_REASONS: Record<string, string> = {
@@ -103,6 +114,35 @@ const FIELD_LABELS: Record<string, string> = {
   serviceMode: 'Chế độ phục vụ',
   stationId: 'Trạm',
   dayStartHour: 'Mốc đổi ngày (giờ)',
+  lateGraceMinutes: 'Du di muộn / sớm (phút)',
+  earlyCheckinMinutes: 'Chấm vào sớm tối đa (phút)',
+  defaultLeaveDays: 'Phép năm mặc định (ngày)',
+  allowedIps: 'IP của quán',
+  birthDate: 'Ngày sinh',
+  gender: 'Giới tính',
+  hiredOn: 'Ngày vào làm',
+  leftOn: 'Ngày nghỉ việc',
+  jobTitle: 'Chức danh',
+  idNumber: 'Số CCCD',
+  emergencyName: 'Người liên hệ khẩn cấp',
+  emergencyPhone: 'SĐT khẩn cấp',
+  note: 'Ghi chú',
+  year: 'Năm',
+  days: 'Số ngày',
+  custom: 'Số riêng',
+  startTime: 'Giờ vào',
+  endTime: 'Giờ ra',
+  breakMinutes: 'Nghỉ giữa ca (phút)',
+  sortOrder: 'Thứ tự',
+  userId: 'Nhân viên',
+  userName: 'Tên nhân viên',
+  workDate: 'Ngày làm',
+  templateId: 'Ca mẫu',
+  leaveRequestId: 'Đơn nghỉ',
+  fromWeek: 'Từ tuần',
+  toWeek: 'Sang tuần',
+  created: 'Số ca đã chép',
+  skipped: 'Số ca bỏ qua',
 };
 
 export const auditActionLabel = (action: string) => AUDIT_ACTIONS[action] ?? action;

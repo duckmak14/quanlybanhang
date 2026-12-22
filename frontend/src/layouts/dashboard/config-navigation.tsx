@@ -112,6 +112,23 @@ export function useNavData() {
             : []),
         ],
       },
+      {
+        // Mọi vai trò: Nhân viên xem hồ sơ mình + lịch cả quán (Q15); quyền sửa theo vai trò trong màn / backend.
+        subheader: 'Nhân sự',
+        items: [
+          {
+            title: 'Nhân viên',
+            path: paths.dashboard.hr.employees,
+            icon: icon('solar:user-id-bold-duotone'),
+          },
+          {
+            title: 'Lịch làm',
+            path: paths.dashboard.hr.schedule,
+            icon: icon('solar:calendar-bold-duotone'),
+          },
+          // T4 thêm ở đây (khi có màn): Chấm công, Đơn nghỉ, Bảng công tháng.
+        ],
+      },
       // Chỉ Chủ quán quản lý tài khoản, quán, nhật ký (backend cũng chặn API).
       ...(isOwner
         ? [

@@ -33,6 +33,7 @@ import CustomBreadcrumbs from 'src/components/custom-breadcrumbs';
 import { type Shop, type ServiceMode, SERVICE_MODE_LABELS } from 'src/types/api';
 
 import { StoreSettings } from '../store-settings';
+import { parseIpList, MAX_ALLOWED_IPS } from '../../hr/utils';
 
 // ----------------------------------------------------------------------
 
@@ -70,6 +71,10 @@ export function ShopListView() {
   const [editing, setEditing] = useState<Shop | 'new' | null>(null);
   const [form, setForm] = useState<ShopInput>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  // IP công cộng của quán (Q8, Q32), mỗi dòng / dấu phẩy một IP.
+  const [ipText, setIpText] = useState('');
+  const ipList = parseIpList(ipText);
+  const ipsOf = (row: Shop | 'new') => (row === 'new' ? [] : (row.allowedIps ?? []));
 
   const field =
     (key: keyof ShopInput) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
@@ -78,6 +83,7 @@ export function ShopListView() {
   const openForm = (row: Shop | 'new') => {
     setEditing(row);
     setForm(row === 'new' ? EMPTY_FORM : formOf(row));
+    setIpText(ipsOf(row).join('\n'));
   };
 
   const save = async () => {
@@ -87,6 +93,7 @@ export function ShopListView() {
       const input = Object.fromEntries(
         Object.entries(form).map(([k, v]) => [k, typeof v === 'string' ? v.trim() : v])
       ) as ShopInput;
+      if (ipList.ips.join(',') !== ipsOf(editing).join(',')) input.allowedIps = ipList.ips;
       if (editing === 'new') {
         await createShop(input);
       } else {
@@ -277,13 +284,28 @@ export function ShopListView() {
               value={form.bankAccountName}
               onChange={field('bankAccountName')}
             />
+            <Typography variant="subtitle2">IP mạng của quán (chấm công, tuỳ chọn)</Typography>
+            <TextField
+              label="IP công cộng"
+              value={ipText}
+              onChange={(e) => setIpText(e.target.value)}
+              multiline
+              minRows={2}
+              placeholder="113.161.1.2"
+              error={!!ipList.error}
+              helperText={
+                ipList.error ??
+                `Tối đa ${MAX_ALLOWED_IPS} IP, mỗi dòng một IP. Chấm công từ IP khác vẫn được nhưng bị đánh dấu "ngoài quán"; để trống: không kiểm. Xem IP của mạng quán ở trang quản trị modem / nhà mạng.`
+              }
+            />
           </Stack>
         </DialogContent>
         <DialogActions>
           <Button color="inherit" variant="outlined" onClick={() => setEditing(null)}>
             Huỷ
           </Button>
-          <Button variant="contained" loading={saving} disabled={!form.name.trim()} onClick={save}>
+          <Button variant="contained" loading={saving} disabled={!form.name.trim() || !!ipList.error}
+            onClick={save}>
             {editing === 'new' ? 'Tạo' : 'Lưu'}
           </Button>
         </DialogActions>
