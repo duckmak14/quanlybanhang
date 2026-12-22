@@ -165,3 +165,41 @@ Frontend: `endpoints.reports.*`, hook `useReportSummary / Timeline / Channels / 
   thức + giảm giá đơn, huỷ hoá đơn, phiếu huỷ + huỷ phiếu, kiểm thừa / thiếu, chuyển quán; số đúng từng đồng; tồn cuối
   khớp `shop_stock`; kỳ sau thành tồn đầu; quyền; kỳ sai / quá 366 ngày → 400) và `stock_reports_are_isolated`.
 - Truy vấn dùng `business_date(created_at)` / `business_date(paid_at)` trên từng dòng (chưa có chỉ mục, Q8).
+
+## 10. Chi tiết T3 đã làm (frontend 6 tab bán hàng, không đổi backend)
+- **Dependency**: `@mui/x-charts` `^9.19.0` (lockfile ra 9.20.0, cùng dòng 9.x với `x-data-grid` / `x-date-pickers`, peer
+  MUI 9 + React 19). Lockfile viết bằng `corepack pnpm@10.34.10 install --lockfile-only` → chỉ **thêm** 253 dòng
+  (pnpm 12.29 mặc định tính lại khoá peer của cả cây, đổi ~630 dòng không liên quan); `pnpm install --frozen-lockfile`
+  bằng pnpm 12 vẫn qua.
+- **Route** `/dashboard/reports` (`app/dashboard/reports/page.tsx`, bọc `Suspense` vì đọc `useSearchParams`); menu nhóm
+  "Báo cáo" chỉ hiện với Chủ quán + Quản lý (`config-navigation.tsx`), `paths.dashboard.reports`.
+- **Mã** `sections/reports/`: `utils.ts` (hàm thuần, test `__tests__/utils.test.ts`), `components.tsx` (thẻ số, bảng,
+  nút CSV, khung), `view/reports-view.tsx` (thanh lọc + tab), `view/sales-tabs.tsx` (5 tab), `view/losses-tab.tsx`.
+- **Lọc trên URL** `?tab=&from=&to=&shop=` (`shop=all` = mọi quán). Giá trị sai / thiếu → mặc định (hôm nay, Tổng quan,
+  Chủ quán "Mọi quán", Quản lý quán đầu được gán); Quản lý gõ `shop=all` hay quán không được gán cũng về quán của mình.
+  "Mọi quán" **bỏ hẳn** `shopId` khi gọi API (`toReportFilter`). Kỳ: nút nhanh Hôm nay / Hôm qua / 7 ngày / Tháng này /
+  Tháng trước tính từ `businessToday` (múi giờ + `dayStartHour` của cửa hàng); "Tự chọn" giữ bản nháp, chỉ đổi URL khi
+  kỳ hợp lệ (`from ≤ to`, ≤ 366 ngày, giống backend) nên không gọi API với kỳ sai.
+- **Tab** (mỗi tab: thẻ số + biểu đồ + bảng + "Xuất CSV"):
+  - Tổng quan: doanh thu / số đơn / TB đơn kèm % so kỳ trước (null → "Kỳ trước chưa có số liệu"), giảm giá, tiền hàng,
+    đơn huỷ, hoá đơn huỷ; "Mọi quán" thêm biểu đồ + bảng theo quán (Q15); bảng kỳ này / kỳ trước.
+  - Theo thời gian: ngày / giờ (giờ thanh toán, cộng dồn), biểu đồ cột hoặc đường, đỉnh, TB / ngày (giờ) có đơn.
+  - Loại đơn + kênh: thẻ theo loại, biểu đồ tròn theo (loại, kênh), tỷ trọng.
+  - Thanh toán: thực thu theo phương thức, hoàn tiền, biểu đồ tròn.
+  - Món bán chạy: theo món / size / danh mục, xếp theo doanh thu hoặc số lượng, top 10 cột ngang, bảng đủ + tỷ trọng.
+  - Chống thất thoát: thẻ món huỷ / đơn + hoá đơn huỷ / giảm giá / in lại / chênh lệch ca; cột chồng theo người; bảng
+    chọn bằng chip (theo người, món huỷ, đơn huỷ, giảm giá, in lại, chênh lệch ca), CSV xuất đúng bảng đang chọn.
+- **CSV**: UTF-8 có BOM, dấu phẩy, CRLF; số giữ nguyên đồng (không định dạng) để Excel tính tiếp; ô chữ bắt đầu bằng
+  `= + - @` thêm `'` (chặn công thức); giờ theo múi giờ cửa hàng `yyyy-mm-dd HH:mm`. Tên file
+  `bao-cao-<báo cáo>_<từ>_<đến>_<quán>.csv` (không dấu; một ngày thì một ngày).
+- **Chỗ cho T4**: thêm `'food-cost' | 'stock'` vào `ReportTab` + `REPORT_TABS` (`utils.ts`) và `TAB_VIEWS`
+  (`reports-view.tsx`); tab nhận `TabProps` (`filter`, `csv`, `allShops`, `timezone`), dùng lại `StatCard`, `Section`,
+  `ReportTable` (cột `value` thô cho CSV + `render`), `CsvButton`, `LoadState`. Hook `useFoodCostReport` /
+  `useStockReport` đã có.
+- **Chạy thử backend thật**: DB dev `qlbh` không khởi động được (`VersionMissing` 20261223000000 — migration nhân sự của
+  nhánh khác) → chạy trên `qlbh_test_reports`, cửa hàng thử **`t3bc1973`** (owner / manager / staff, 2 quán, 10 đơn
+  hôm 22/12/2026 đủ loại: giảm giá dòng + đơn, huỷ món, huỷ hoá đơn, huỷ đơn, in lại, Grab / ShopeeFood, ca thiếu
+  15.000) và tài khoản nền tảng `t3bc-platform`. Kiểm: Σ thanh toán = Σ món = Σ kênh = Σ theo giờ = doanh thu
+  834.200; `shopId=` rỗng → 400; > 366 ngày → 400; Quản lý quán khác → 404; Nhân viên → 403; giao diện 6 tab ở khổ
+  máy tính, máy tính bảng (768), điện thoại (375), không lỗi console; CSV có BOM.
+- Không phát hiện lỗi API cần sửa.

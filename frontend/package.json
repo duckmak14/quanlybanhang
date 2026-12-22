@@ -35,6 +35,7 @@
     "@iconify/react": "^6.0.5",
     "@mui/material": "^9.6.0",
     "@mui/material-nextjs": "^9.6.0",
+    "@mui/x-charts": "^9.19.0",
     "@mui/x-data-grid": "^9.19.0",
     "@mui/x-date-pickers": "^9.19.0",
     "axios": "^1.7.9",

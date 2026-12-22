@@ -72,6 +72,21 @@ export function useNavData() {
           },
         ],
       },
+      // Báo cáo: Chủ quán + Quản lý (Nhân viên bị backend chặn 403).
+      ...(isManager
+        ? [
+            {
+              subheader: 'Báo cáo',
+              items: [
+                {
+                  title: 'Báo cáo',
+                  path: paths.dashboard.reports,
+                  icon: icon('solar:chart-2-bold-duotone'),
+                },
+              ],
+            },
+          ]
+        : []),
       {
         // Nguyên liệu, Tồn kho, Phiếu kho: mọi người (Nhân viên xem tồn, tạo nháp kiểm / huỷ);
         // công thức, nhà cung cấp: Quản lý trở lên (quyền thật ở backend).
