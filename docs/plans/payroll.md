@@ -1,0 +1,159 @@
+# Plan: Giai đoạn 5a — Lương (mức lương, phụ cấp, ứng, bảng lương tháng)
+
+Trạng thái: **chờ duyệt** (Q1–Q31 đã chốt theo mặc định khi hỏi). Nhánh `feat/payroll` (tách từ `main` @ `4c055e9`).
+Thuộc lộ trình [`fnb.md`](fnb.md). Mức **Lớn**: migration mới, quyền, dữ liệu tiền nhạy cảm.
+Lương **đọc** số liệu Giai đoạn 4a (`timesheet.rs`, bảng công tháng, đơn nghỉ) — không đổi cách tính công.
+
+## 1. Quyết định
+| # | Quyết định |
+|---|---|
+| Q1 | **5a**: mức lương, phụ cấp, thưởng / phạt tay, ứng lương, bảng lương tháng, chốt, đã trả, phiếu lương, CSV. **5b**: BHXH, thuế TNCN, hệ số ngày lễ, hoa hồng / KPI, trả hàng loạt qua ngân hàng, Quản lý đề xuất thưởng / phạt |
+| Q2 | Mỗi người một kiểu: **theo giờ** (đơn giá giờ × giờ công) hoặc **cố định tháng** (lương tháng, trừ ngày theo `lương tháng ÷ công chuẩn`); công chuẩn theo cửa hàng, mặc định 26 |
+| Q3 | Mức lương có lịch sử, `effective_from`; đổi giữa tháng → tính theo từng đoạn |
+| Q4 | Một mức / người cho mọi quán; phiếu lương vẫn tách chi phí theo quán (theo giờ công từng quán) |
+| Q5 | Làm thêm = phút làm thêm đã duyệt × đơn giá phút × hệ số (cửa hàng, mặc định 1,0); lương tháng: đơn giá giờ = lương tháng ÷ (công chuẩn × 8) |
+| Q6 | Phạt tiền tuỳ chọn theo cửa hàng: X đ / lần muộn hoặc sớm vượt du di, Y đ / ca vắng không phép (mặc định 0 = tắt); mỗi khoản là một dòng phiếu |
+| Q7 | Phép năm **có lương** (giờ của ca đã xếp bị đánh dấu nghỉ; không có ca: 8 giờ / ngày, nửa ngày 4 giờ). Ốm **không lương** (BHXH, để 5b). Không lương: không trả |
+| Q8 | Danh mục phụ cấp do Chủ quán đặt; cách tính `monthly` (cố định tháng) hoặc `per_workday` (đ × ngày đi làm); gán theo người, có `effective_from` |
+| Q9 | Thưởng / phạt / khấu trừ tay: chỉ Chủ quán; số tiền có dấu, lý do bắt buộc, có nhật ký |
+| Q10 | Ứng lương: Chủ quán ghi (ngày, số tiền, ghi chú); trừ vào tháng ứng; vượt lương dự tính → cảnh báo, không chặn; thiếu → "ứng còn nợ" sang tháng sau |
+| Q11 | Kỳ = tháng dương lịch theo **ngày kinh doanh**. Nháp (tính lại mỗi lần mở) → **Chốt** (lưu ảnh chụp từng người, từng dòng) → **Đã trả** (từng người: ngày, tiền mặt / chuyển khoản). Mở lại: Chủ quán, bắt buộc lý do, không được khi đã có người "đã trả" |
+| Q12 | Sửa chấm công / đơn nghỉ tháng đã chốt: được, có cảnh báo "tháng đã chốt lương"; chênh lệch không tự vào lương (mở lại hoặc điều chỉnh tháng sau) |
+| Q13 | Chủ quán: duy nhất xem / sửa mức lương, bảng lương, ứng. Quản lý: không thấy tiền của ai. Nhân viên / Quản lý: phiếu lương của mình **sau khi chốt** + khoản ứng của mình |
+| Q14 | Mỗi dòng tính đến đồng, **làm tròn xuống**; không làm tròn nghìn |
+| Q15 | Một phiếu / người / tháng cho cả cửa hàng, có chi tiết giờ công theo quán |
+| Q16 | Xuất CSV UTF-8 BOM (như báo cáo, không thêm thư viện): bảng lương tháng + bảng công tháng |
+| Q17 | VietQR từng người (STK trong hồ sơ, số tiền = thực lĩnh, nội dung "Luong MM/YYYY …"); Chủ quán tự bấm "Đã trả" |
+| Q18 | Người nghỉ việc / bị khoá giữa tháng vẫn có phiếu tháng có công; không công, không ứng, không điều chỉnh → không có phiếu |
+| Q19 | Dữ liệu ở mục 2; bảng lương **nháp tính khi đọc, không lưu**; chỉ lúc chốt mới lưu `payslips` |
+| Q20 | Giờ công = đúng `worked` của bảng công (một nguồn số liệu); muộn trong du di vẫn mất phút công thực |
+| Q21 | Hệ số làm thêm chỉ áp cho `overtime_minutes` (làm thêm sau ca đã duyệt); lượt ngoài lịch đã duyệt = giờ thường; hai dòng riêng trên phiếu |
+| Q22 | Lương tháng: ngày trừ = ngày không lương + ngày ốm (theo đơn, bước 0,5) + số **ngày** có ≥ 1 ca vắng không phép. Không trừ muộn / sớm (chỉ phạt nếu bật) và phép năm. Làm quá công chuẩn không cộng (chỉ làm thêm đã duyệt) |
+| Q23 | Vào / nghỉ giữa tháng: lương tháng và phụ cấp `monthly` chia theo ngày lịch trong `[hired_on, left_on]` ÷ số ngày của tháng |
+| Q24 | "Ngày đi làm" = ngày kinh doanh có ≥ 1 lượt chấm `worked > 0`; ngày phép năm không tính |
+| Q25 | Thực lĩnh ≥ 0; phần ứng chưa trừ hết → khi chốt sinh dòng "ứng còn nợ" trừ ở tháng sau; nháp chỉ cảnh báo |
+| Q26 | Chốt không chặn; trước khi chốt liệt kê vấn đề (lượt mở, ngoài lịch chưa duyệt, đơn chờ duyệt, người chưa có mức lương) để Chủ quán xác nhận. Người chưa có mức lương: phiếu chỉ có phụ cấp / điều chỉnh, cờ `noRate` |
+| Q27 | Mọi thay đổi ghi `audit_log`; hành động `pay_rate.*`, `allowance*.*`, `pay_adjustment.*`, `advance.*`, `payroll.*` **ẩn với Quản lý** trên màn Nhật ký (lọc ở backend) |
+| Q28 | Menu "Lương" (chỉ Chủ quán): Mức lương & phụ cấp, Ứng lương, Bảng lương tháng. "Phiếu lương của tôi" cho mọi vai trò. Thẻ "Lương" trong Cài đặt cửa hàng |
+| Q29 | Không có mã phiếu; phiếu = (tháng, người). Nội dung VietQR: `Luong MM/YYYY <tên không dấu>`, cắt theo giới hạn VietQR |
+| Q30 | Việc con: T1 → (T2 ∥ T3) → T4 (mục 7); xong thì viết tài liệu DB + chức năng lên Drive |
+| Q31 | Test dùng DB riêng `qlbh_test_payroll` (migration Lương không làm lệch `qlbh_test` của phiên khác) |
+
+Quy ước suy ra (không cần hỏi lại): mức lương, phụ cấp, điều chỉnh, khoản ứng **thuộc tháng đã chốt thì không sửa / thêm /
+huỷ được** (409 `payroll_locked`) — phải mở lại kỳ trước. Đơn nghỉ năm bị tách (phép + không lương): **các ngày đầu của đơn**
+là phép năm, phần sau là không lương (theo thứ tự ngày).
+
+## 2. Dữ liệu (migration `20261224000000_payroll.sql`)
+Mọi bảng mới: `tenant_id`, `ENABLE` + `FORCE ROW LEVEL SECURITY`, policy `tenant_isolation`, khoá duy nhất kèm `tenant_id`,
+khoá ngoại tới bảng tenant khác bằng cặp `(tenant_id, id)`. Tiền là `BIGINT` đồng, giờ `TIMESTAMPTZ` UTC.
+
+- `tenants` thêm: `standard_workdays SMALLINT DEFAULT 26 (1..31)`, `overtime_multiplier NUMERIC(3,2) DEFAULT 1.00 (1..5)`,
+  `late_penalty_amount BIGINT DEFAULT 0 (≥ 0)`, `absence_penalty_amount BIGINT DEFAULT 0 (≥ 0)`.
+- `pay_rates`: `user_id`, `kind` (`hourly` | `monthly`), `amount BIGINT > 0` (đ / giờ hoặc đ / tháng), `effective_from DATE`,
+  `note`, `created_by`, `created_at`. Duy nhất `(tenant_id, user_id, effective_from)`.
+- `allowance_types`: `name` (duy nhất theo tenant, không phân biệt hoa thường), `basis` (`monthly` | `per_workday`), `active`,
+  `sort_order`.
+- `employee_allowances`: `user_id`, `allowance_type_id`, `amount BIGINT ≥ 0` (0 = dừng), `effective_from DATE`, `created_by`.
+  Duy nhất `(tenant_id, user_id, allowance_type_id, effective_from)`.
+- `pay_adjustments`: `user_id`, `month DATE` (ngày 1), `amount BIGINT ≠ 0` (dương = thưởng, âm = phạt / khấu trừ), `reason`
+  (bắt buộc), `created_by`, `voided_at`, `voided_by`, `void_reason`.
+- `salary_advances`: `user_id`, `advanced_on DATE` (ngày kinh doanh), `amount BIGINT > 0`, `note`, `created_by`,
+  `voided_at`, `voided_by`, `void_reason`.
+- `payroll_runs`: `month DATE` (duy nhất theo tenant), `status` (`locked` | `reopened`), `locked_at`, `locked_by`,
+  `reopened_at`, `reopened_by`, `reopen_reason`. Không có dòng = tháng đang nháp.
+- `payslips`: `run_id`, `user_id` (duy nhất theo run), `pay_kind`, `worked_minutes`, `overtime_minutes`, `gross`,
+  `deductions`, `advances`, `carried_debt` (ứng còn nợ sang tháng sau), `net`, `no_rate`, `paid_at`, `paid_method`
+  (`cash` | `transfer`), `paid_by`. Mở lại kỳ: xoá payslips của run (chưa ai "đã trả" — Q11) rồi chốt lại thì tạo mới.
+- `payslip_lines`: `payslip_id`, `sort_order`, `kind` (mục 3), `label`, `shop_id` (NULL được), `quantity NUMERIC(12,2)`,
+  `unit` (`minute` | `day` | `time` | `month`), `rate BIGINT`, `amount BIGINT` (có dấu).
+
+## 3. Tính lương (`src/payroll.rs`, hàm thuần, unit test; ký hiệu: ⌊ ⌋ = làm tròn xuống, mọi phép nhân trước chia, `i128`)
+Đầu vào mỗi người: các đoạn mức lương phủ tháng, phút công từng lượt (theo ngày kinh doanh, quán, `overtime_minutes`),
+ca vắng, ngày nghỉ theo loại, phụ cấp, điều chỉnh, ứng, nợ ứng tháng trước, `hired_on` / `left_on`.
+`D` = số ngày của tháng; `Dₑ` = số ngày trong tháng thuộc `[hired_on, left_on]` (thiếu `hired_on` = đầu tháng, thiếu
+`left_on` = cuối tháng). Mỗi ngày dùng mức lương của đoạn chứa ngày đó.
+
+**Theo giờ** (đơn giá `r` đ/giờ):
+- `regular` (dòng `regular`) = ⌊ Σ(worked − overtime) × r ÷ 60 ⌋ theo từng đoạn, tách dòng theo quán.
+- `overtime` (dòng `overtime`) = ⌊ Σ overtime × r × k ÷ 60 ⌋ (`k` = `overtime_multiplier`).
+- `paid_leave` (dòng `paid_leave`) = ⌊ phút phép × r ÷ 60 ⌋; phút phép = Σ phút ca (`ends − starts − break`) của ca bị đánh
+  dấu bởi phần phép năm; ngày phép không có ca: 480 (nửa ngày 240).
+
+**Cố định tháng** (`M` đ/tháng, công chuẩn `S`):
+- `base` = Σ theo đoạn ⌊ M × ngày của đoạn trong `Dₑ` ÷ D ⌋.
+- `day_deduction` (dòng âm) = ⌊ M × ngày trừ ÷ S ⌋ (ngày trừ theo Q22, bước 0,5 → tính bằng nửa ngày: ⌊ M × nửa_ngày ÷ (2S) ⌋),
+  không vượt `base`.
+- `overtime` = ⌊ Σ overtime × M × k ÷ (S × 8 × 60) ⌋.
+
+**Chung:**
+- Phụ cấp `monthly`: ⌊ A × Dₑ ÷ D ⌋; `per_workday`: A × số ngày đi làm (Q24).
+- Phạt: `late_penalty` = X × (số lần muộn + số lần sớm); `absence_penalty` = Y × số ca vắng không phép.
+- Điều chỉnh tay: mỗi khoản một dòng `adjustment`.
+- `gross` = Σ dòng dương; `deductions` = Σ |dòng âm| (khấu trừ ngày, phạt, điều chỉnh âm).
+- `before_advance` = max(0, gross − deductions); `advances` = Σ ứng trong tháng + nợ ứng tháng trước.
+- `net` = max(0, before_advance − advances); `carried_debt` = max(0, advances − before_advance).
+
+**Ví dụ (dùng làm unit test):**
+1. An, theo giờ 25.000 đ/giờ, k = 1,5; worked 9.600 phút trong đó làm thêm 120; 1 ngày phép có ca 8 giờ (480 phút);
+   phụ cấp ăn trưa 30.000 đ × 20 ngày; 3 lần muộn, X = 20.000; ứng 1.000.000.
+   regular = ⌊9.480 × 25.000 ÷ 60⌋ = 3.950.000; overtime = ⌊120 × 25.000 × 1,5 ÷ 60⌋ = 75.000;
+   paid_leave = 200.000; phụ cấp 600.000 → gross 4.825.000; phạt 60.000 → before_advance 4.765.000; **net 3.765.000**.
+2. Bình, cố định 7.800.000, S = 26, k = 1,0; không lương 1,5 ngày + 1 ngày có ca vắng → trừ 2,5 ngày
+   = ⌊7.800.000 × 5 ÷ 52⌋ = 750.000; làm thêm 60 phút = ⌊60 × 7.800.000 ÷ (26 × 8 × 60)⌋ = 37.500
+   → **net 7.087.500**.
+3. Chi, cố định 7.800.000, vào làm 16/12 (Dₑ = 16, D = 31): base = ⌊7.800.000 × 16 ÷ 31⌋ = **4.025.806**.
+4. Dũng, theo giờ 20.000 → 25.000 từ 16/12: phút công trước 16/12 nhân 20.000, từ 16/12 nhân 25.000 (hai dòng).
+5. Ứng vượt: before_advance 2.000.000, ứng 2.500.000 → net 0, carried_debt 500.000 (tháng sau có dòng "ứng còn nợ").
+
+## 4. API (Chủ quán, trừ khi ghi khác; mọi truy vấn trong `db::tenant_tx`)
+| Phương thức | Đường dẫn | Ghi chú |
+|---|---|---|
+| PATCH | `/api/tenant/settings` | thêm 4 trường cài đặt lương (Chủ quán) |
+| GET / POST | `/api/employees/{id}/pay-rates` | lịch sử mức lương; thêm mức (`kind`, `amount`, `effectiveFrom`, `note`) |
+| DELETE | `/api/pay-rates/{id}` | chỉ khi `effectiveFrom` thuộc tháng chưa chốt |
+| GET / POST | `/api/allowance-types`; PATCH `/api/allowance-types/{id}` | danh mục phụ cấp |
+| GET / POST | `/api/employees/{id}/allowances` | phụ cấp của người (`allowanceTypeId`, `amount`, `effectiveFrom`) |
+| GET / POST | `/api/pay-adjustments?month=` ; POST `/api/pay-adjustments/{id}/void` | thưởng / phạt tay, huỷ có lý do |
+| GET / POST | `/api/salary-advances?month=&userId=` ; POST `/api/salary-advances/{id}/void` | ứng lương |
+| GET | `/api/payroll/{yyyy-mm}` | nháp (tính ngay) hoặc ảnh chụp đã chốt; `status`, danh sách phiếu + dòng |
+| GET | `/api/payroll/{yyyy-mm}/issues` | vấn đề trước khi chốt (Q26) |
+| POST | `/api/payroll/{yyyy-mm}/lock` | `{ confirm: true }`; tháng chưa kết thúc theo ngày kinh doanh → 409 |
+| POST | `/api/payroll/{yyyy-mm}/reopen` | `{ reason }`; có người đã trả → 409 |
+| POST / DELETE | `/api/payroll/{yyyy-mm}/payslips/{userId}/paid` | đánh dấu / bỏ đánh dấu đã trả (`method`, `paidAt`; bỏ: `reason`) |
+| GET | `/api/me/payslips` ; `/api/me/payslips/{yyyy-mm}` ; `/api/me/salary-advances` | mọi vai trò, chỉ tháng đã chốt |
+
+Lỗi: `payroll_locked` (409), `month_not_ended` (409), `already_paid` (409), `reason_required` (400), không phải Chủ quán
+(403). Bảng công / chấm công / đơn nghỉ của tháng đã chốt trả thêm `payrollLocked: true` để màn hình cảnh báo (Q12).
+Nhật ký: `GET /api/audit-log` lọc các hành động lương khi người xem không phải Chủ quán (Q27).
+
+## 5. Màn hình (menu "Lương", chỉ Chủ quán; "Phiếu lương của tôi" cho mọi vai trò)
+- **Mức lương & phụ cấp**: danh sách người + mức hiện tại; chọn người → lịch sử mức lương, thêm mức; phụ cấp đang gán, thêm /
+  dừng; tab danh mục phụ cấp.
+- **Ứng lương**: theo tháng, lọc người; thêm, huỷ có lý do; tháng đã chốt chỉ xem.
+- **Bảng lương tháng**: chọn tháng; trạng thái Nháp / Đã chốt; bảng mỗi người một dòng (công, gross, khấu trừ, ứng, thực lĩnh,
+  đã trả); mở dòng xem các dòng phiếu; thêm thưởng / phạt tay; "Kiểm trước khi chốt" → danh sách vấn đề → Chốt; Mở lại có lý
+  do; VietQR + "Đã trả" từng người; xuất CSV bảng lương và bảng công.
+- **Phiếu lương của tôi**: tháng đã chốt, các dòng, khoản ứng; dùng tốt trên điện thoại.
+- **Cài đặt cửa hàng**: thẻ "Lương" (công chuẩn, hệ số làm thêm, phạt muộn / sớm, phạt vắng).
+- Màn Chấm công / Đơn nghỉ / Bảng công: dải cảnh báo khi `payrollLocked`.
+
+## 6. Kiểm
+- Unit test `payroll.rs`: 5 ví dụ mục 3 + biên (đổi mức giữa tháng, vào / nghỉ giữa tháng, nửa ngày, chưa có mức lương,
+  hệ số 1,0, thực lĩnh âm, làm tròn).
+- Tích hợp: cách ly tenant cho mọi bảng mới; quyền (Quản lý / Nhân viên không đọc được tiền người khác, 403); chốt → sửa
+  công không đổi phiếu; mở lại → chốt lại ra số mới; khoá tháng chặn sửa mức / ứng / điều chỉnh (409); nợ ứng sang tháng
+  sau; nhật ký lương ẩn với Quản lý.
+- Frontend: hàm thuần (định dạng, VietQR nội dung, CSV) có vitest; chạy thử backend thật: tháng có An / Bình như ví dụ,
+  chốt, trả, nhân viên xem phiếu.
+- DB test: `qlbh_test_payroll`.
+
+## 7. Việc con (mỗi việc một phiên, worktree riêng, tách từ `feat/payroll`)
+| Việc | Nội dung | Phụ thuộc |
+|---|---|---|
+| **T1** | Migration + cài đặt lương + API mức lương, phụ cấp, điều chỉnh, ứng (khoá tháng đã chốt: chuẩn bị hàm kiểm, bảng `payroll_runs`) + test cách ly; kiểu / endpoint / hook frontend | — |
+| **T2** | `payroll.rs` (hàm thuần + unit test) + API bảng lương, issues, chốt, mở lại, đã trả, phiếu của tôi; `payrollLocked` cho chấm công / nghỉ / bảng công; lọc nhật ký; kiểu / hook | T1 |
+| **T3** | Frontend: Mức lương & phụ cấp, Ứng lương, thẻ cài đặt Lương, nhãn nhật ký | T1 (song song T2) |
+| **T4** | Frontend: Bảng lương tháng (chốt, VietQR, đã trả, CSV bảng lương + bảng công), Phiếu lương của tôi, cảnh báo `payrollLocked` | T2, T3 |
+
+Sau T4: gộp `feat/payroll` vào `main` (hỏi trước), rồi viết tài liệu DB (bảng mới + cập nhật `tenants`) và tài liệu chức
+năng (mỗi chức năng một tài liệu, có công thức mục 3) lên Drive theo `CLAUDE.md` mục 8.
