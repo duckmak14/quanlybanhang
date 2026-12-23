@@ -44,6 +44,7 @@ import {
   costStatus,
   stockShops,
   formatRatio,
+  costBreakdown,
   sumStockValues,
   filterStockRows,
   countMissingCost,
@@ -151,18 +152,14 @@ export function FoodCostTab({ filter, csv }: TabProps) {
     { label: 'Ghi chú', value: (r) => costNote(r), csvOnly: true },
   ];
 
-  const breakdown = [
-    { label: 'Công thức', value: s.theoreticalCost },
-    { label: 'Huỷ', value: s.wasteCost },
-    { label: 'Kiểm kê', value: s.countCost },
-    { label: 'Thực tế', value: s.actualCost },
-  ];
+  const breakdown = costBreakdown(s);
 
   return (
     <Stack spacing={2}>
       <Alert severity="info" variant="outlined">
         <b>Theo công thức</b> = nguyên liệu trừ kho khi bán (theo công thức lúc bán) của các đơn đã thanh toán
-        trong kỳ. <b>Thực tế</b> = theo công thức + hàng huỷ + thiếu khi kiểm kê (thừa thì trừ đi). <b>Food
+        trong kỳ. <b>Thực tế</b> = theo công thức + hàng huỷ + thiếu khi kiểm kê (thừa thì trừ đi)
+        + món đã làm bị khách trả lại. <b>Food
         cost %</b> = giá vốn ÷ doanh thu của phần món đã có giá vốn (đủ giá mọi nguyên liệu). <b>Lãi gộp</b> =
         doanh thu − giá vốn, trong đó phần bán ra chưa có giá vốn (kể cả thiếu giá một số nguyên liệu) tính với
         giá vốn 0 đ — nên lãi gộp cao hơn thực khi còn phần này.
@@ -218,7 +215,7 @@ export function FoodCostTab({ filter, csv }: TabProps) {
           label="Thực tế − công thức"
           value={formatSignedMoney(gap)}
           tone={gap > 0 ? 'warning' : undefined}
-          hint={`Huỷ ${formatSignedMoney(s.wasteCost)} · Kiểm kê ${formatSignedMoney(s.countCost)}`}
+          hint={`Huỷ ${formatSignedMoney(s.wasteCost)} · Kiểm kê ${formatSignedMoney(s.countCost)} · Trả lại ${formatSignedMoney(s.returnedCost)}`}
         />
       </StatGrid>
 
@@ -267,12 +264,12 @@ export function FoodCostTab({ filter, csv }: TabProps) {
           title={
             <Explained
               title="Công thức → thực tế"
-              help="Huỷ hàng: phiếu huỷ trong kỳ (đã trừ phiếu bị huỷ). Kiểm kê: dương = thiếu (mất), âm = thừa."
+              help="Huỷ hàng: phiếu huỷ trong kỳ (đã trừ phiếu bị huỷ). Kiểm kê: dương = thiếu (mất), âm = thừa. Trả lại: giá vốn món đã làm bị khách trả lại sau khi thanh toán."
             />
           }
         >
           <BarChart
-            height={220}
+            height={250}
             layout="horizontal"
             yAxis={[{ scaleType: 'band', data: breakdown.map((b) => b.label), width: 72 }]}
             xAxis={[{ valueFormatter: (v: number) => formatCompactMoney(v) }]}

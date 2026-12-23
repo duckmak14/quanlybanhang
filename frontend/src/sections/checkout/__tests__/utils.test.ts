@@ -1,6 +1,6 @@
 import { it, expect, describe } from 'vitest';
 
-import type { Order } from 'src/types/api';
+import type { Order, Payment } from 'src/types/api';
 
 import type { PaymentDraft } from '../utils';
 import {
@@ -10,11 +10,18 @@ import {
   revenueOf,
   parseMoney,
   methodsFor,
+  refundError,
+  refundables,
+  refundedSum,
   splitEvenly,
   showsNumber,
   totalChange,
   businessToday,
   paymentErrors,
+  canReturnItems,
+  suggestRefunds,
+  toRefundInputs,
+  voidRefundText,
   cashSuggestions,
   parsePaperWidth,
   toPaymentInputs,
@@ -172,5 +179,68 @@ describe('chia đều', () => {
     expect(splitEvenly(0, 2)).toBeNull();
     expect(splitEvenly(100000, 1)).toBeNull();
     expect(splitEvenly(100000, 11)).toBeNull();
+  });
+});
+
+describe('hoàn tiền khi trả lại món', () => {
+  const payment = (id: string, p: Partial<Payment>) =>
+    ({ id, kind: 'payment', method: 'cash', amount: 0, refundOf: null, ...p }) as Payment;
+  const payments = [
+    payment('ck', { method: 'transfer', amount: 60000 }),
+    payment('tm', { amount: 40000 }),
+    payment('tm2', { amount: 17000 }),
+    payment('r1', { kind: 'refund', amount: 10000, refundOf: 'tm' }),
+    payment('r2', { kind: 'refund', amount: 5000, refundOf: 'tm' }),
+    payment('r3', { kind: 'refund', amount: 17000, refundOf: 'tm2' }),
+  ];
+  const paid = refundables(payments);
+
+  it('phần chưa hoàn = đã trả − mọi lần hoàn, bỏ khoản đã hoàn hết', () => {
+    expect(paid).toEqual([
+      { paymentId: 'ck', method: 'transfer', amount: 60000 },
+      { paymentId: 'tm', method: 'cash', amount: 25000 },
+    ]);
+    expect(refundedSum(payments)).toBe(32000);
+  });
+
+  it('chia sẵn: tiền mặt trước, không vượt phần chưa hoàn, tổng đúng', () => {
+    expect(suggestRefunds(20000, paid)).toEqual({ tm: 20000, ck: 0 });
+    expect(suggestRefunds(31500, paid)).toEqual({ tm: 25000, ck: 6500 });
+    expect(suggestRefunds(0, paid)).toEqual({ tm: 0, ck: 0 });
+    expect(refundError(31500, paid, suggestRefunds(31500, paid))).toBeNull();
+  });
+
+  it('kiểm khi sửa tay: vượt khoản, thiếu, thừa; ô trống là 0 đ', () => {
+    expect(refundError(31500, paid, { tm: 25001, ck: 6499 })).toContain('vượt');
+    expect(refundError(31500, paid, { tm: null, ck: 30000 })).toContain('Còn thiếu 1.500');
+    expect(refundError(31500, paid, { tm: 1500, ck: 31000 })).toContain('Thừa 1.000');
+    expect(refundError(31500, paid, { tm: null, ck: 31500 })).toBeNull();
+  });
+
+  it('gửi API: bỏ khoản 0 đ, tiền hoàn 0 đ thì rỗng', () => {
+    expect(toRefundInputs(paid, { tm: null, ck: 31500 })).toEqual([
+      { paymentId: 'ck', amount: 31500 },
+    ]);
+    expect(toRefundInputs(paid, suggestRefunds(0, paid))).toEqual([]);
+  });
+
+  it('huỷ hoá đơn chỉ báo phần chưa hoàn', () => {
+    const text = voidRefundText(payments);
+    expect(text).toContain('Hoàn cho khách 85.000 đ (chuyển khoản 60.000 đ, tiền mặt 25.000 đ)');
+    expect(text).toContain('32.000 đ đã hoàn trước đó');
+    expect(voidRefundText([payment('a', { amount: 5000 })])).toBe(
+      'Hoàn cho khách 5.000 đ (tiền mặt 5.000 đ).'
+    );
+    expect(voidRefundText([])).toContain('Không còn tiền');
+  });
+
+  it('chỉ hoá đơn đã trả trong ngày làm việc hôm nay', () => {
+    const can = (status: Order['status'], paidAt: string | null) =>
+      canReturnItems({ status, paidAt }, new Date('2026-12-17T19:30:00Z'), 'Asia/Ho_Chi_Minh', 4);
+    // Bây giờ 02:30 ngày 18 giờ VN = ngày làm việc 17.
+    expect(can('paid', '2026-12-17T03:00:00Z')).toBe(true);
+    expect(can('paid', '2026-12-16T20:00:00Z')).toBe(false);
+    expect(can('voided', '2026-12-17T03:00:00Z')).toBe(false);
+    expect(can('open', null)).toBe(false);
   });
 });

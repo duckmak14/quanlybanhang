@@ -35,14 +35,24 @@ import { useSnackbar } from 'src/components/snackbar';
 import { useSettingsContext } from 'src/components/settings';
 import CustomBreadcrumbs from 'src/components/custom-breadcrumbs';
 
+import { lineDetail } from 'src/sections/pos/utils';
+import { mergedLabel } from 'src/sections/pos/split';
 import { ReasonDialog } from 'src/sections/pos/dialogs';
-import { revenueOf, businessToday } from 'src/sections/checkout/utils';
 import { Receipt, useReceiptPrint } from 'src/sections/checkout/receipt';
 import { ShopSelect, useSelectedShop } from 'src/sections/menu/components';
 import { DateRange, usePaperWidth, PaperWidthToggle } from 'src/sections/checkout/components';
+import {
+  revenueOf,
+  refundedSum,
+  businessToday,
+  canReturnItems,
+  voidRefundText,
+} from 'src/sections/checkout/utils';
 
-import type { Order, OrderStatus } from 'src/types/api';
+import type { Order, OrderLine, OrderStatus } from 'src/types/api';
 import { ORDER_TYPE_LABELS, ORDER_STATUS_LABELS, PAYMENT_METHOD_LABELS } from 'src/types/api';
+
+import { ReturnDialog } from '../return-dialog';
 
 // ----------------------------------------------------------------------
 
@@ -63,11 +73,13 @@ const FILTERS: { value: Filter; label: string }[] = [
   { value: 'paid', label: 'Đã thanh toán' },
   { value: 'voided', label: 'Đã huỷ hoá đơn' },
   { value: 'cancelled', label: 'Đơn huỷ' },
+  { value: 'merged', label: 'Đã gộp' },
 ];
 
 /**
  * Lịch sử hoá đơn (Q32): Quản lý trở lên xem theo khoảng ngày làm việc; Nhân viên chỉ thấy đơn đóng trong ca đang
- * mở. Xem chi tiết (mẫu hoá đơn), in lại (ghi lượt in, "IN LẠI"), huỷ hoá đơn (Quản lý trở lên, bắt buộc lý do).
+ * mở. Xem chi tiết (mẫu hoá đơn), in lại (ghi lượt in, "IN LẠI"); trả lại món, huỷ hoá đơn (Quản lý trở lên, bắt
+ * buộc lý do).
  */
 export function InvoiceView() {
   const settings = useSettingsContext();
@@ -188,16 +200,38 @@ export function InvoiceView() {
                             : ''}
                           {o.customerNote ? ` · ${o.customerNote}` : ''}
                         </Typography>
+                        {orderLinks(o).map((text) => (
+                          <Typography
+                            key={text}
+                            variant="caption"
+                            component="div"
+                            sx={{ color: 'text.secondary' }}
+                          >
+                            {text}
+                          </Typography>
+                        ))}
+                        {o.status === 'paid' && o.lines.some((l) => l.returned) && (
+                          <Typography
+                            variant="caption"
+                            component="div"
+                            sx={{ color: 'warning.dark' }}
+                          >
+                            Có món trả lại · đã hoàn {money(refundedSum(o.payments))}
+                          </Typography>
+                        )}
                       </Box>
                       <Stack sx={{ alignItems: 'flex-end' }}>
                         <Typography
                           variant="subtitle2"
                           sx={{
                             whiteSpace: 'nowrap',
-                            textDecoration: o.status === 'paid' ? 'none' : 'line-through',
+                            textDecoration:
+                              o.status === 'voided' || o.status === 'cancelled'
+                                ? 'line-through'
+                                : 'none',
                           }}
                         >
-                          {money(o.total)}
+                          {o.status === 'merged' ? '—' : money(o.total)}
                         </Typography>
                         <Label color={STATUS_COLORS[o.status]}>
                           {ORDER_STATUS_LABELS[o.status]}
@@ -214,7 +248,10 @@ export function InvoiceView() {
 
       {selected && (
         <InvoiceDialog
+          key={selected.id}
           order={selected}
+          mergedInto={orders.find((o) => o.id === selected.mergedInto) ?? null}
+          onOpen={setOpenId}
           canManage={canManage}
           onChanged={() => mutate()}
           onClose={() => setOpenId(null)}
@@ -226,13 +263,60 @@ export function InvoiceView() {
 
 // ----------------------------------------------------------------------
 
+/** Quan hệ với đơn khác: đã gộp vào, nhận gộp từ bàn nào, tách từ đơn nào. */
+function orderLinks(o: Order): string[] {
+  return [
+    o.mergedIntoCode && `Đã gộp vào ${o.mergedIntoCode}`,
+    mergedLabel(o),
+    o.splitFromCode && `Tách từ ${o.splitFromCode}`,
+  ].filter((text): text is string => !!text);
+}
+
+/** Món không còn tính tiền: khách trả lại sau thanh toán, hoặc huỷ lúc phục vụ. */
+function RemovedLines({
+  title,
+  lines,
+  time,
+}: {
+  title: string;
+  lines: OrderLine[];
+  time: (iso: string) => string;
+}) {
+  if (!lines.length) return null;
+  return (
+    <Box>
+      <Typography variant="subtitle2">{title}</Typography>
+      {lines.map((l) => {
+        const detail = lineDetail(l);
+        return (
+          <Typography
+            key={l.id}
+            variant="body2"
+            sx={{ color: 'text.secondary', wordBreak: 'break-word' }}
+          >
+            {l.quantity} × {l.itemName}
+            {detail ? ` (${detail})` : ''}
+            {l.voidedAt ? ` · ${time(l.voidedAt)}` : ''}
+            {l.voidReason ? ` · ${l.voidReason}` : ''}
+          </Typography>
+        );
+      })}
+    </Box>
+  );
+}
+
 function InvoiceDialog({
   order,
+  mergedInto,
+  onOpen,
   canManage,
   onChanged,
   onClose,
 }: {
   order: Order;
+  /** Đơn đã nhận gộp, nếu có trong danh sách đang xem. */
+  mergedInto: Order | null;
+  onOpen: (id: string) => void;
   canManage: boolean;
   onChanged: () => void;
   onClose: () => void;
@@ -246,7 +330,18 @@ function InvoiceDialog({
   const { print, printer } = useReceiptPrint();
   const [busy, setBusy] = useState(false);
   const [askVoid, setAskVoid] = useState(false);
+  const [askReturn, setAskReturn] = useState(false);
   const isPaid = order.status === 'paid';
+  const isMerged = order.status === 'merged';
+  const timezone = user?.tenant.timezone;
+  const canReturn =
+    canManage && canReturnItems(order, new Date(), timezone, user?.tenant.dayStartHour ?? 4);
+  const time = (iso: string) =>
+    new Date(iso).toLocaleTimeString('vi-VN', {
+      timeZone: timezone,
+      hour: '2-digit',
+      minute: '2-digit',
+    });
 
   const reprint = async () => {
     setBusy(true);
@@ -264,7 +359,7 @@ function InvoiceDialog({
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="sm" fullScreen={fullScreen}>
       <DialogTitle>
-        Hoá đơn {order.code}
+        {isMerged ? 'Đơn' : 'Hoá đơn'} {order.code}
         <Typography variant="body2" sx={{ color: 'text.secondary' }}>
           {ORDER_STATUS_LABELS[order.status]}
           {isPaid && order.receiptPrints > 0 ? ` · đã in ${order.receiptPrints} lần` : ''}
@@ -277,37 +372,71 @@ function InvoiceDialog({
               Lý do huỷ: {order.cancelReason}
             </Alert>
           )}
-          <Box sx={{ display: 'flex', justifyContent: 'center' }}>
-            <Box
-              sx={{
-                bgcolor: '#fff',
-                px: 2,
-                py: 1,
-                boxShadow: 4,
-                border: (t) => `solid 1px ${t.palette.divider}`,
-                maxWidth: 1,
-                overflowX: 'auto',
-              }}
+          {isMerged ? (
+            <Alert
+              severity="info"
+              action={
+                mergedInto && (
+                  <Button color="inherit" size="small" onClick={() => onOpen(mergedInto.id)}>
+                    Xem đơn
+                  </Button>
+                )
+              }
             >
-              <Receipt
-                job={{ order, shop, kind: 'receipt', reprint: false, width }}
-                timezone={user?.tenant.timezone}
-              />
+              Đã gộp vào {order.mergedIntoCode}. Món và tiền nằm ở đơn đó.
+            </Alert>
+          ) : (
+            orderLinks(order).map((text) => (
+              <Typography key={text} variant="body2" sx={{ color: 'text.secondary' }}>
+                {text}
+              </Typography>
+            ))
+          )}
+          {!isMerged && (
+            <Box sx={{ display: 'flex', justifyContent: 'center' }}>
+              <Box
+                sx={{
+                  bgcolor: '#fff',
+                  px: 2,
+                  py: 1,
+                  boxShadow: 4,
+                  border: (t) => `solid 1px ${t.palette.divider}`,
+                  maxWidth: 1,
+                  overflowX: 'auto',
+                }}
+              >
+                <Receipt
+                  job={{ order, shop, kind: 'receipt', reprint: false, width }}
+                  timezone={timezone}
+                />
+              </Box>
             </Box>
-          </Box>
+          )}
+          <RemovedLines
+            title="Khách trả lại sau khi thanh toán"
+            lines={order.lines.filter((l) => l.returned)}
+            time={time}
+          />
+          <RemovedLines
+            title="Huỷ lúc phục vụ"
+            lines={order.lines.filter((l) => l.status === 'void' && !l.returned)}
+            time={time}
+          />
           {isPaid && <PaperWidthToggle value={width} onChange={setWidth} />}
         </Stack>
       </DialogContent>
       <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}>
         {isPaid && canManage && (
-          <Button
-            color="error"
-            disabled={busy}
-            onClick={() => setAskVoid(true)}
-            sx={{ mr: 'auto' }}
-          >
-            Huỷ hoá đơn
-          </Button>
+          <Stack direction="row" spacing={1} sx={{ mr: 'auto' }}>
+            <Button color="error" disabled={busy} onClick={() => setAskVoid(true)}>
+              Huỷ hoá đơn
+            </Button>
+            {canReturn && (
+              <Button color="warning" disabled={busy} onClick={() => setAskReturn(true)}>
+                Trả lại món
+              </Button>
+            )}
+          </Stack>
         )}
         <Button color="inherit" onClick={onClose}>
           Đóng
@@ -327,7 +456,7 @@ function InvoiceDialog({
       {askVoid && (
         <ReasonDialog
           title={`Huỷ hoá đơn ${order.code}`}
-          description="Chỉ huỷ được hoá đơn trong ngày làm việc. Tiền được hoàn theo đúng phương thức đã trả: tiền mặt trừ vào ca đang mở; chuyển khoản / app giao hàng chỉ ghi nhận, quán tự trả lại cho khách."
+          description={`${voidRefundText(order.payments)} Chỉ huỷ được hoá đơn trong ngày làm việc. Tiền mặt trừ vào ca đang mở; chuyển khoản / app giao hàng chỉ ghi nhận, quán tự trả lại cho khách.`}
           confirmLabel="Huỷ hoá đơn"
           onSubmit={async (reason) => {
             try {
@@ -344,6 +473,28 @@ function InvoiceDialog({
             }
           }}
           onClose={() => setAskVoid(false)}
+        />
+      )}
+      {askReturn && isPaid && (
+        <ReturnDialog
+          order={order}
+          onReturned={(refund) => {
+            enqueueSnackbar(
+              refund > 0 ? `Đã trả lại món, hoàn ${money(refund)}` : 'Đã trả lại món'
+            );
+            setAskReturn(false);
+            onChanged();
+          }}
+          onConflict={(e) => {
+            enqueueSnackbar(errorMessage(e), { variant: 'error' });
+            onChanged();
+          }}
+          onReload={onChanged}
+          onVoid={() => {
+            setAskReturn(false);
+            setAskVoid(true);
+          }}
+          onClose={() => setAskReturn(false)}
         />
       )}
       {printer}

@@ -238,3 +238,32 @@ Chỉ frontend, không đổi `types/api.ts`, `axios.ts`, `api/tenant.ts`. Hàm 
 5. Trả riêng mất kết nối rồi thử lại gặp 409: lần trước có thể đã thu, nên bỏ lựa chọn cũ và nhắc xem màn Hoá đơn. Lỗi khác giữ nguyên lựa chọn.
 6. "Chia đều" thay các khoản đang nhập, giữ phương thức theo thứ tự; dùng được cả khi trả riêng. Sửa số tiền sau đó vẫn được.
 7. Thẻ bàn và đầu đơn hiện "Gộp từ Bàn 5"; đầu đơn hiện thêm "Tách từ Q1-…".
+
+## 11. Bàn giao T4 — màn trả lại món, báo cáo (23/12/2026)
+Chỉ frontend, không đổi API / kiểu DTO. Hộp thoại: `sections/invoice/return-dialog.tsx`; hàm thuần (có test) ở `sections/checkout/utils.ts`
+(`refundables`, `suggestRefunds`, `refundError`, `toRefundInputs`, `voidRefundText`, `canReturnItems`), `sections/reports/utils.ts`
+(`userLossAmount`), `sections/reports/cost-utils.ts` (`costBreakdown`).
+
+### 11.1 Đã làm
+| Màn | Nội dung |
+|---|---|
+| Hoá đơn › Trả lại món | Quản lý trở lên, hoá đơn `paid` trả trong ngày làm việc hôm nay. Bước 1: món + số lượng, lý do, đã làm / chưa làm, chia tiền hoàn; bước 2: xác nhận rồi gửi |
+| Hoá đơn, bản in | Mục "MÓN TRẢ LẠI", các khoản hoàn, "TỔNG CÒN LẠI" và "Thực thu". Màn chi tiết liệt kê riêng "Khách trả lại sau khi thanh toán" và "Huỷ lúc phục vụ" (có giờ, lý do; không in) |
+| Huỷ hoá đơn | Hộp thoại nói đúng phần **chưa hoàn**, theo phương thức, và số đã hoàn trước đó |
+| Đơn gộp / tách | Ô lọc "Đã gộp"; dòng "Đã gộp vào Q1-…", "Gộp từ Bàn 5", "Tách từ Q1-…"; đơn đã gộp có nút "Xem đơn" nhận gộp khi đơn đó nằm trong danh sách đang xem |
+| Thất thoát | Thẻ, danh sách và CSV "Món trả lại"; bảng theo người thêm 2 cột; biểu đồ thêm phần trả lại (người chỉ có món trả lại cũng hiện) |
+| Food cost | "Thực tế − công thức" = huỷ + kiểm kê + trả lại; biểu đồ thêm cột "Trả lại". CSV theo từng món nên không có giá vốn trả lại |
+
+### 11.2 Điểm tự chốt
+1. Một khoản đã trả: không hiện ô chia. Nhiều khoản: điền sẵn tiền mặt trước (Q13), sửa được; đổi món / số lượng thì điền lại.
+2. Sang bước xác nhận, món, số tiền và `version` giữ cố định. Mất kết nối rồi bấm lại vẫn gửi đúng `version` cũ, nên nếu lần trước đã ghi
+   thì server trả 409, không hoàn hai lần. Khi tải lại thấy hoá đơn đã đổi thì khoá nút gửi; quay lại thì phải chọn món từ đầu.
+3. Chọn hết món: nhắc dùng huỷ hoá đơn, kèm nút mở thẳng hộp huỷ. Chưa mở ca mà hoàn tiền mặt: nút "Mở ca" ngay trong hộp thoại.
+4. Bản in không ghi tiền từng món trả lại: tiền hoàn đã trừ giảm giá cả đơn nên khác tiền món, chỉ ghi các khoản hoàn.
+
+### 11.3 Kiểm
+Bấm thử trên app thật (DB `qlbh_ui_orders2b`, cửa hàng `t4demo2`): ví dụ mục 3 (hoàn 31.500, còn 85.500) chia 2 khoản; giảm % món + % đơn; trả
+một phần, cả dòng; đã làm / chưa làm; hoàn 0 đ; hoàn app giao hàng; trả lại rồi huỷ hoá đơn (thực thu 0 đ); bấm ba lần chỉ gửi một; mất
+phản hồi sau khi server đã ghi; 409; chưa mở ca; 375 px; hai báo cáo và CSV. Nhân viên: không có nút trả lại / huỷ, gọi thẳng API → 403; gộp, tách,
+trả riêng dùng được. Trả riêng đơn giao hàng: đơn mới giữ kênh, trả qua app được. **Chưa thử**: máy in / máy tại quầy thật (hộp thoại in được
+giả lập, chỉ kiểm nội dung phiếu), nhiều cửa hàng thật, tải thật.

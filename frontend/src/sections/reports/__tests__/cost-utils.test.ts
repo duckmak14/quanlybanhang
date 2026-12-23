@@ -10,6 +10,7 @@ import {
   costStatus,
   stockShops,
   formatRatio,
+  costBreakdown,
   sumStockValues,
   filterStockRows,
   countMissingCost,
@@ -171,5 +172,25 @@ describe('tab Food cost + Kho trên URL', () => {
     expect(parseReportSearch('tab=food-cost', '2026-12-22', scope).tab).toBe('food-cost');
     expect(parseReportSearch('tab=stock', '2026-12-22', scope).tab).toBe('stock');
     expect(parseReportSearch('tab=kho', '2026-12-22', scope).tab).toBe('summary');
+  });
+});
+
+describe('công thức → thực tế', () => {
+  it('có cột trả lại; các cột trước cộng đúng bằng thực tế', () => {
+    const bars = costBreakdown({
+      theoreticalCost: 100000,
+      wasteCost: 20000,
+      countCost: -5000,
+      returnedCost: 8000,
+      actualCost: 123000,
+    });
+    expect(bars.map((b) => b.label)).toEqual([
+      'Công thức',
+      'Huỷ',
+      'Kiểm kê',
+      'Trả lại',
+      'Thực tế',
+    ]);
+    expect(bars.slice(0, -1).reduce((sum, b) => sum + b.value, 0)).toBe(bars[4].value);
   });
 });

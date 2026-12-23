@@ -11,8 +11,8 @@ import type { Shop, Order } from 'src/types/api';
 import { ORDER_TYPE_LABELS, PAYMENT_METHOD_LABELS, DELIVERY_CHANNEL_LABELS } from 'src/types/api';
 
 import { QrCode } from './components';
-import { showsNumber, type PaperWidth } from './utils';
 import { buildVietQr, isValidBankAccount } from './vietqr';
+import { refundedSum, showsNumber, type PaperWidth } from './utils';
 
 // ----------------------------------------------------------------------
 // Mẫu in hoá đơn / phiếu tạm tính (Q29). In bằng hộp thoại in của trình duyệt (`window.print()`); in im lặng xem
@@ -82,6 +82,8 @@ export function Receipt({
     });
 
   const lines = order.lines.filter((l) => l.status !== 'void');
+  // Khách trả lại sau khi thanh toán; món huỷ lúc phục vụ (`void`, không `returned`) không in.
+  const returned = order.lines.filter((l) => l.returned);
   const paid = order.payments.filter((p) => p.kind === 'payment');
   const refunds = order.payments.filter((p) => p.kind === 'refund');
   const change = paid.reduce((sum, p) => sum + (p.change ?? 0), 0);
@@ -168,7 +170,7 @@ export function Receipt({
         />
       )}
       <div style={{ fontSize: '1.2em' }}>
-        <Row left="TỔNG CỘNG" right={`${money(order.total)} đ`} bold />
+        <Row left={returned.length ? 'TỔNG CÒN LẠI' : 'TỔNG CỘNG'} right={`${money(order.total)} đ`} bold />
       </div>
       {paid.length > 0 && (
         <>
@@ -184,7 +186,22 @@ export function Receipt({
           {change > 0 && <Row left="Tiền thối" right={money(change)} bold />}
         </>
       )}
-      {refunds.length > 0 && (
+      {returned.length > 0 && (
+        <>
+          {rule}
+          <div style={{ fontWeight: 700 }}>MÓN TRẢ LẠI</div>
+          {returned.map((l) => (
+            <div key={l.id} style={{ wordBreak: 'break-word' }}>
+              {l.quantity} × {l.itemName}
+              {[l.variantName, ...l.options.map((o) => o.optionName)]
+                .filter(Boolean)
+                .map((d) => `, ${d}`)
+                .join('')}
+            </div>
+          ))}
+        </>
+      )}
+      {(refunds.length > 0 || order.cancelReason) && (
         <>
           {rule}
           {order.cancelReason && <div>Lý do huỷ: {order.cancelReason}</div>}
@@ -195,6 +212,13 @@ export function Receipt({
               right={`-${money(p.amount)}`}
             />
           ))}
+          {refunds.length > 0 && (
+            <Row
+              left="Thực thu"
+              right={`${money(paid.reduce((sum, p) => sum + p.amount, 0) - refundedSum(order.payments))} đ`}
+              bold
+            />
+          )}
         </>
       )}
       {qr && (

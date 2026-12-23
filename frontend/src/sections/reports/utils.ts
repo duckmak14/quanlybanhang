@@ -1,4 +1,4 @@
-import type { ReportFilter } from 'src/types/api';
+import type { ReportFilter, ReportLossByUser } from 'src/types/api';
 
 // ----------------------------------------------------------------------
 // Hàm thuần của trang Báo cáo (docs/plans/reports.md, T3): kỳ nhanh, kiểm kỳ, lọc trên URL, CSV, định dạng.
@@ -293,4 +293,16 @@ export function csvDateTime(iso: string, timezone: string | undefined): string {
       hourCycle: 'h23',
     })
     .slice(0, 16);
+}
+
+// ----------------------------------------------------------------------
+
+/** Tiền huỷ + trả lại + giảm giá của một người (biểu đồ Thất thoát). */
+export function userLossAmount(
+  u: Pick<
+    ReportLossByUser,
+    'voidedLinesAmount' | 'returnedLinesAmount' | 'cancelledAmount' | 'discountAmount'
+  >
+): number {
+  return u.voidedLinesAmount + u.returnedLinesAmount + u.cancelledAmount + u.discountAmount;
 }

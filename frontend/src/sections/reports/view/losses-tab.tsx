@@ -14,11 +14,18 @@ import type {
   ReportDiscount,
   ReportLossByUser,
   ReportVoidedLine,
+  ReportReturnedLine,
   ReportCancelledOrder,
 } from 'src/types/api';
 
 import type { TabProps } from './sales-tabs';
-import { formatMoney, csvDateTime, formatDateTime, formatCompactMoney } from '../utils';
+import {
+  formatMoney,
+  csvDateTime,
+  userLossAmount,
+  formatDateTime,
+  formatCompactMoney,
+} from '../utils';
 import {
   Section,
   StatCard,
@@ -31,11 +38,19 @@ import {
 
 // ----------------------------------------------------------------------
 
-type ListKey = 'byUser' | 'voidedLines' | 'cancelledOrders' | 'discounts' | 'reprints' | 'shifts';
+type ListKey =
+  | 'byUser'
+  | 'voidedLines'
+  | 'returnedLines'
+  | 'cancelledOrders'
+  | 'discounts'
+  | 'reprints'
+  | 'shifts';
 
 const LISTS: { value: ListKey; label: string }[] = [
   { value: 'byUser', label: 'Theo người' },
   { value: 'voidedLines', label: 'Món huỷ' },
+  { value: 'returnedLines', label: 'Món trả lại' },
   { value: 'cancelledOrders', label: 'Đơn / hoá đơn huỷ' },
   { value: 'discounts', label: 'Giảm giá' },
   { value: 'reprints', label: 'In lại' },
@@ -49,6 +64,7 @@ const signedMoney = (v: number) => (v > 0 ? `+${formatMoney(v)}` : formatMoney(v
 type Columns = {
   byUser: ReportColumn<ReportLossByUser>[];
   voidedLines: ReportColumn<ReportVoidedLine>[];
+  returnedLines: ReportColumn<ReportReturnedLine>[];
   cancelledOrders: ReportColumn<ReportCancelledOrder>[];
   discounts: ReportColumn<ReportDiscount>[];
   reprints: ReportColumn<ReportReprint>[];
@@ -77,6 +93,13 @@ function lossColumns(timezone: string | undefined, showShop: boolean): Columns {
         label: 'Tiền món huỷ',
         value: (r) => r.voidedLinesAmount,
         render: (r) => formatMoney(r.voidedLinesAmount),
+        align: 'right',
+      },
+      { label: 'Món trả lại', value: (r) => r.returnedLines, align: 'right' },
+      {
+        label: 'Tiền hoàn món trả lại',
+        value: (r) => r.returnedLinesAmount,
+        render: (r) => formatMoney(r.returnedLinesAmount),
         align: 'right',
       },
       { label: 'Đơn huỷ', value: (r) => r.cancelledOrders, align: 'right' },
@@ -119,6 +142,28 @@ function lossColumns(timezone: string | undefined, showShop: boolean): Columns {
       },
       { label: 'Lý do', value: (r) => r.reason ?? '' },
       { label: 'Người huỷ', value: (r) => who(r.userName) },
+    ],
+    returnedLines: [
+      at(),
+      ...shop<ReportReturnedLine>(),
+      order(),
+      {
+        label: 'Món',
+        value: (r) => (r.variantName ? `${r.itemName} (${r.variantName})` : r.itemName),
+      },
+      { label: 'SL', value: (r) => r.quantity, align: 'right' },
+      {
+        label: 'Tiền hoàn',
+        value: (r) => r.amount,
+        render: (r) => formatMoney(r.amount),
+        align: 'right',
+      },
+      {
+        label: 'Kho',
+        value: (r) => (r.restock ? 'Chưa làm, cộng lại kho' : 'Đã làm, không cộng lại kho'),
+      },
+      { label: 'Lý do', value: (r) => r.reason ?? '' },
+      { label: 'Người nhận trả', value: (r) => who(r.userName) },
     ],
     cancelledOrders: [
       at(),
@@ -202,9 +247,7 @@ export function LossesTab({ filter, csv, allShops, timezone }: TabProps) {
   const sum = <T,>(rows: T[], f: (r: T) => number) => rows.reduce((s, r) => s + f(r), 0);
   const shiftDiff = sum(losses.shifts, (s) => s.difference);
   const shortShifts = losses.shifts.filter((s) => s.difference < 0).length;
-  const users = losses.byUser.filter(
-    (u) => u.voidedLinesAmount + u.cancelledAmount + u.discountAmount > 0
-  );
+  const users = losses.byUser.filter((u) => userLossAmount(u) > 0);
   const label = LISTS.find((l) => l.value === list)?.label ?? '';
   const report = `Chống thất thoát ${label}`;
 
@@ -224,6 +267,25 @@ export function LossesTab({ filter, csv, allShops, timezone }: TabProps) {
             <ReportTable
               columns={columns.voidedLines}
               rows={losses.voidedLines}
+              rowKey={(r, i) => `${r.orderId}-${i}`}
+              maxHeight={480}
+            />
+          ),
+        };
+      case 'returnedLines':
+        return {
+          csvButton: (
+            <CsvButton
+              report={report}
+              columns={columns.returnedLines}
+              rows={losses.returnedLines}
+              context={csv}
+            />
+          ),
+          body: (
+            <ReportTable
+              columns={columns.returnedLines}
+              rows={losses.returnedLines}
               rowKey={(r, i) => `${r.orderId}-${i}`}
               maxHeight={480}
             />
@@ -337,6 +399,12 @@ export function LossesTab({ filter, csv, allShops, timezone }: TabProps) {
           tone={losses.voidedLines.length ? 'warning' : undefined}
         />
         <StatCard
+          label="Món trả lại"
+          value={formatMoney(sum(losses.returnedLines, (r) => r.amount))}
+          hint={`${num(losses.returnedLines.length)} dòng · tiền đã hoàn`}
+          tone={losses.returnedLines.length ? 'warning' : undefined}
+        />
+        <StatCard
           label="Đơn / hoá đơn huỷ"
           value={formatMoney(sum(losses.cancelledOrders, (r) => r.total))}
           hint={`${num(losses.cancelledOrders.filter((r) => r.status === 'cancelled').length)} đơn · ${num(
@@ -359,7 +427,7 @@ export function LossesTab({ filter, csv, allShops, timezone }: TabProps) {
       </StatGrid>
 
       {users.length > 0 && (
-        <Section title="Tiền huỷ / giảm giá theo người">
+        <Section title="Tiền huỷ / trả lại / giảm giá theo người">
           <BarChart
             height={Math.max(180, users.length * 44 + 70)}
             layout="horizontal"
@@ -369,6 +437,12 @@ export function LossesTab({ filter, csv, allShops, timezone }: TabProps) {
               {
                 data: users.map((u) => u.voidedLinesAmount),
                 label: 'Món huỷ',
+                stack: 'loss',
+                valueFormatter: (v) => formatMoney(v ?? 0),
+              },
+              {
+                data: users.map((u) => u.returnedLinesAmount),
+                label: 'Món trả lại',
                 stack: 'loss',
                 valueFormatter: (v) => formatMoney(v ?? 0),
               },

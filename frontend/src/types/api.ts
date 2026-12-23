@@ -450,7 +450,7 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   delivery_app: 'App giao hàng',
 };
 
-/** `refund`: sinh khi huỷ hoá đơn, cùng phương thức với khoản đã trả (`refundOf`). */
+/** `refund`: sinh khi huỷ hoá đơn hoặc trả lại món, cùng phương thức với khoản đã trả (`refundOf`). */
 export type PaymentKind = 'payment' | 'refund';
 
 export type Payment = {

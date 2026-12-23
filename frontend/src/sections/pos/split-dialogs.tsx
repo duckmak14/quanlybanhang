@@ -229,7 +229,7 @@ function PreviewBox({
 }
 
 /** Đơn đổi ở máy khác trong lúc đang chọn: nhắc xem lại. */
-function useChangedAlert(order: Order) {
+export function useChangedAlert(order: Order) {
   const [openedVersion] = useState(order.version);
   return order.version === openedVersion ? null : (
     <Alert severity="warning">

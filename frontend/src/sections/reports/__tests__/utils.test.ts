@@ -18,6 +18,7 @@ import {
   formatRange,
   csvDateTime,
   formatChange,
+  userLossAmount,
   formatDateTime,
   toReportFilter,
   toReportSearch,
@@ -234,5 +235,26 @@ describe('giờ theo múi giờ quán, tiền gọn', () => {
     expect(formatCompactMoney(3500000000)).toBe('3,5tỷ');
     expect(formatCompactMoney(-2000)).toBe('−2k');
     expect(formatCompactMoney(0)).toBe('0');
+  });
+});
+
+describe('thất thoát theo người', () => {
+  it('cộng cả món trả lại: người chỉ có món trả lại vẫn lên biểu đồ', () => {
+    const none = {
+      voidedLinesAmount: 0,
+      returnedLinesAmount: 0,
+      cancelledAmount: 0,
+      discountAmount: 0,
+    };
+    expect(userLossAmount(none)).toBe(0);
+    expect(userLossAmount({ ...none, returnedLinesAmount: 31500 })).toBe(31500);
+    expect(
+      userLossAmount({
+        voidedLinesAmount: 1,
+        returnedLinesAmount: 20,
+        cancelledAmount: 300,
+        discountAmount: 4000,
+      })
+    ).toBe(4321);
   });
 });

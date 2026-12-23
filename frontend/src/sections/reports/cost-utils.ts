@@ -1,4 +1,10 @@
-import type { BaseUnit, StockFlow, FoodCostItem, StockReportRow } from 'src/types/api';
+import type {
+  BaseUnit,
+  StockFlow,
+  FoodCostItem,
+  StockReportRow,
+  FoodCostSummary,
+} from 'src/types/api';
 
 import { formatMoney } from './utils';
 import { normalizeSearch } from '../menu/utils';
@@ -154,4 +160,22 @@ export function stockShops(rows: StockReportRow[]): { id: string; name: string }
     if (!seen.has(r.shopId)) seen.set(r.shopId, r.shopName);
   });
   return [...seen].map(([id, name]) => ({ id, name }));
+}
+
+// ----------------------------------------------------------------------
+
+/** Biểu đồ công thức → thực tế: `Thực tế` = tổng các cột trước nó. */
+export function costBreakdown(
+  s: Pick<
+    FoodCostSummary,
+    'theoreticalCost' | 'wasteCost' | 'countCost' | 'returnedCost' | 'actualCost'
+  >
+): { label: string; value: number }[] {
+  return [
+    { label: 'Công thức', value: s.theoreticalCost },
+    { label: 'Huỷ', value: s.wasteCost },
+    { label: 'Kiểm kê', value: s.countCost },
+    { label: 'Trả lại', value: s.returnedCost },
+    { label: 'Thực tế', value: s.actualCost },
+  ];
 }

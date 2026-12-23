@@ -2,7 +2,15 @@
 // Hàm thuần của thanh toán / ca / in (có test). Số tiền thật do server kiểm lại (T3).
 // ----------------------------------------------------------------------
 
-import type { Order, OrderType, PaymentInput, PaymentMethod } from 'src/types/api';
+import { PAYMENT_METHOD_LABELS } from 'src/types/api';
+import type {
+  Order,
+  Payment,
+  OrderType,
+  RefundInput,
+  PaymentInput,
+  PaymentMethod,
+} from 'src/types/api';
 
 /** Tối đa 10 khoản mỗi lần trả, mỗi khoản 1 đ – 1.000 tỷ đ (backend T3). */
 export const MAX_PAYMENTS = 10;
@@ -120,6 +128,101 @@ export function toPaymentInputs(drafts: PaymentDraft[]): PaymentInput[] {
       ? { method: d.method, amount, received: d.received }
       : { method: d.method, amount };
   });
+}
+
+// ----------------------------------------------------------------------
+// Hoàn tiền: trả lại món, huỷ hoá đơn (docs/plans/orders-2b.md, Q11–Q13).
+
+/** Phần chưa hoàn của một khoản đã trả. */
+export type Refundable = { paymentId: string; method: PaymentMethod; amount: number };
+
+/** Các khoản còn hoàn được, theo thứ tự đã trả; khoản đã hoàn hết thì bỏ. */
+export function refundables(payments: Payment[]): Refundable[] {
+  return payments
+    .filter((p) => p.kind === 'payment')
+    .map((p) => ({
+      paymentId: p.id,
+      method: p.method,
+      amount:
+        p.amount -
+        payments
+          .filter((r) => r.kind === 'refund' && r.refundOf === p.id)
+          .reduce((sum, r) => sum + r.amount, 0),
+    }))
+    .filter((r) => r.amount > 0);
+}
+
+/** Tổng đã hoàn của đơn. */
+export function refundedSum(payments: Payment[]): number {
+  return payments.filter((p) => p.kind === 'refund').reduce((sum, p) => sum + p.amount, 0);
+}
+
+/** Chia sẵn tiền hoàn `due`: tiền mặt trước, còn lại theo thứ tự đã trả (Q13); không vượt phần chưa hoàn. */
+export function suggestRefunds(due: number, paid: Refundable[]): Record<string, number> {
+  let left = due;
+  const amounts: Record<string, number> = {};
+  [...paid.filter((p) => p.method === 'cash'), ...paid.filter((p) => p.method !== 'cash')].forEach(
+    (p) => {
+      amounts[p.paymentId] = Math.min(left, p.amount);
+      left -= amounts[p.paymentId];
+    }
+  );
+  return amounts;
+}
+
+/** Lỗi khi chia tiền hoàn; `null`: gửi được. Ô trống tính 0 đ. */
+export function refundError(
+  due: number,
+  paid: Refundable[],
+  amounts: Record<string, number | null>
+): string | null {
+  if (paid.some((p) => (amounts[p.paymentId] ?? 0) > p.amount))
+    return 'Có khoản hoàn vượt số còn hoàn được.';
+  const diff = due - paid.reduce((sum, p) => sum + (amounts[p.paymentId] ?? 0), 0);
+  if (diff > 0) return `Còn thiếu ${diff.toLocaleString('vi-VN')} đ so với tiền hoàn.`;
+  if (diff < 0) return `Thừa ${(-diff).toLocaleString('vi-VN')} đ so với tiền hoàn.`;
+  return null;
+}
+
+/** Dữ liệu gửi `POST /return`: bỏ khoản 0 đ (tiền hoàn 0 đ → rỗng). */
+export function toRefundInputs(
+  paid: Refundable[],
+  amounts: Record<string, number | null>
+): RefundInput[] {
+  return paid
+    .map((p) => ({ paymentId: p.paymentId, amount: amounts[p.paymentId] ?? 0 }))
+    .filter((r) => r.amount > 0);
+}
+
+/** Lời báo tiền còn hoàn khi huỷ hoá đơn: chỉ phần chưa hoàn, gộp theo phương thức. */
+export function voidRefundText(payments: Payment[]): string {
+  const paid = refundables(payments);
+  if (!paid.length) return 'Không còn tiền phải hoàn.';
+  const money = (v: number) => `${v.toLocaleString('vi-VN')} đ`;
+  const parts = [...new Set(paid.map((p) => p.method))].map((method) => {
+    const sum = paid.filter((p) => p.method === method).reduce((s, p) => s + p.amount, 0);
+    return `${PAYMENT_METHOD_LABELS[method].toLowerCase()} ${money(sum)}`;
+  });
+  const total = paid.reduce((s, p) => s + p.amount, 0);
+  const before = refundedSum(payments);
+  return `Hoàn cho khách ${money(total)} (${parts.join(', ')})${
+    before > 0 ? `; ${money(before)} đã hoàn trước đó khi trả lại món` : ''
+  }.`;
+}
+
+/** Hoá đơn trả lại món được: đã thanh toán, trả tiền trong ngày làm việc hôm nay (Q11). */
+export function canReturnItems(
+  order: Pick<Order, 'status' | 'paidAt'>,
+  now: Date,
+  timezone: string | undefined,
+  dayStartHour: number
+): boolean {
+  return (
+    order.status === 'paid' &&
+    !!order.paidAt &&
+    businessToday(new Date(order.paidAt), timezone, dayStartHour) ===
+      businessToday(now, timezone, dayStartHour)
+  );
 }
 
 // ----------------------------------------------------------------------
