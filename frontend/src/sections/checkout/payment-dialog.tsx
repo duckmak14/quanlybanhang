@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import Box from '@mui/material/Box';
 import Card from '@mui/material/Card';
@@ -24,8 +24,10 @@ import { payOrder, errorMessage, useCurrentShift, recordReceiptPrint } from 'src
 import Iconify from 'src/components/iconify';
 import { useSnackbar } from 'src/components/snackbar';
 
+import { isNetworkError } from 'src/sections/pos/utils';
+
 import { PAYMENT_METHOD_LABELS } from 'src/types/api';
-import type { Shop, Order, PaymentMethod } from 'src/types/api';
+import type { Shop, Order, PaymentInput, PaymentMethod } from 'src/types/api';
 
 import { useReceiptPrint } from './receipt';
 import type { PaymentDraft } from './utils';
@@ -35,7 +37,10 @@ import {
   remaining,
   changeFor,
   methodsFor,
+  MAX_SHARES,
+  MIN_SHARES,
   totalChange,
+  splitEvenly,
   MAX_PAYMENTS,
   paymentErrors,
   cashSuggestions,
@@ -63,22 +68,31 @@ const newDraft = (method: PaymentMethod, amount: number | null): PaymentDraft =>
  * đưa (gợi ý mệnh giá), tự tính tiền thối; chuyển khoản hiện VietQR của quán (Q6); app giao hàng chỉ đơn giao hàng.
  * Trả xong: hiện tiền thối, cho in hoá đơn.
  *
+ * `charge`: chỉ thu một phần đơn (trả riêng): số tiền, tiêu đề và hàm thu riêng; QR vẫn ghi mã đơn `order` (Q10).
+ * Thiếu thì thu cả đơn.
+ *
  * `onConflict`: lỗi 409 (đơn đổi ở máy khác) — cha báo và tải lại đơn, dialog đóng.
  */
 export function PaymentDialog({
   order,
   shop,
+  charge,
   onPaid,
   onConflict,
   onClose,
 }: {
   order: Order;
   shop: Shop | undefined;
+  charge?: {
+    total: number;
+    title: string;
+    pay: (payments: PaymentInput[]) => Promise<Order>;
+  };
   onPaid: (order: Order) => void;
   onConflict: (error: unknown) => void;
   onClose: () => void;
 }) {
-  const due = order.amountDue;
+  const due = charge?.total ?? order.amountDue;
   const fullScreen = !useResponsive('up', 'sm');
   const { enqueueSnackbar } = useSnackbar();
   const { shift, isLoading: shiftLoading, mutate: mutateShift } = useCurrentShift(order.shopId);
@@ -86,7 +100,10 @@ export function PaymentDialog({
     due > 0 ? [newDraft('cash', due)] : []
   );
   const [busy, setBusy] = useState(false);
+  // Chặn cả lần bấm thứ hai tới trước khi nút kịp vẽ lại thành khoá: không thu hai lần.
+  const submitting = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
   const [askShift, setAskShift] = useState(false);
   const [paid, setPaid] = useState<Order | null>(null);
   const [width, setWidth] = usePaperWidth();
@@ -110,18 +127,39 @@ export function PaymentDialog({
       return [...list, newDraft(method, rest > 0 ? rest : null)];
     });
 
+  /** Chia đều: thay các khoản đang nhập bằng N khoản, giữ phương thức đã chọn theo thứ tự. */
+  const share = (people: number) => {
+    const amounts = splitEvenly(due, people);
+    if (!amounts) return;
+    setDrafts((list) =>
+      amounts.map((amount, i) => newDraft((list[i] ?? list[0])?.method ?? 'cash', amount))
+    );
+  };
+  const sharedBy = splitEvenly(due, drafts.length)?.every((v, i) => v === drafts[i].amount)
+    ? drafts.length
+    : null;
+
   const submit = async () => {
+    if (submitting.current) return;
+    submitting.current = true;
     setBusy(true);
     setError(null);
     try {
-      const saved = await payOrder(order.id, order.version, toPaymentInputs(drafts));
+      const saved = await (charge
+        ? charge.pay(toPaymentInputs(drafts))
+        : payOrder(order.id, order.version, toPaymentInputs(drafts)));
       setPaid(saved);
       onPaid(saved);
     } catch (e) {
       const status = (e as { status?: number } | null)?.status;
       if (status === 409) onConflict(e);
+      else if (isNetworkError(e))
+        setError(
+          'Không kết nối được máy chủ. Các khoản đang nhập vẫn được giữ; kiểm tra mạng rồi bấm lại (không bị thu hai lần).'
+        );
       else setError(errorMessage(e));
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
@@ -201,7 +239,7 @@ export function PaymentDialog({
       fullScreen={fullScreen}
     >
       <DialogTitle sx={{ pb: 1 }}>
-        Thanh toán {order.code}
+        {charge?.title ?? `Thanh toán ${order.code}`}
         <Typography variant="body2" sx={{ color: 'text.secondary' }}>
           {order.tableName ? `Bàn ${order.tableName}` : `#${order.number}`}
         </Typography>
@@ -230,6 +268,50 @@ export function PaymentDialog({
             >
               Chưa mở ca thu ngân: chưa thu được tiền mặt. Mở ca, hoặc đổi sang chuyển khoản.
             </Alert>
+          )}
+
+          {due > 0 && (
+            <Stack spacing={1} sx={{ alignItems: 'flex-start' }}>
+              <Button
+                size="small"
+                variant={sharing ? 'contained' : 'outlined'}
+                aria-expanded={sharing}
+                startIcon={<Iconify icon="solar:users-group-rounded-bold" />}
+                disabled={due < MIN_SHARES}
+                onClick={() => setSharing((v) => !v)}
+              >
+                Chia đều
+              </Button>
+              {due < MIN_SHARES && (
+                <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                  Số tiền quá nhỏ để chia đều (mỗi người ít nhất 1 đ).
+                </Typography>
+              )}
+              {sharing && (
+                <>
+                  <Typography variant="body2">
+                    Chia cho mấy người? Tiền lẻ dồn vào khoản đầu.
+                  </Typography>
+                  <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                    {Array.from({ length: MAX_SHARES - MIN_SHARES + 1 }, (_, i) => {
+                      const people = MIN_SHARES + i;
+                      return (
+                        <Chip
+                          key={people}
+                          label={people}
+                          aria-label={`Chia ${people} người`}
+                          color={sharedBy === people ? 'primary' : 'default'}
+                          variant={sharedBy === people ? 'filled' : 'outlined'}
+                          disabled={due < people}
+                          onClick={() => share(people)}
+                          sx={{ minWidth: 40 }}
+                        />
+                      );
+                    })}
+                  </Stack>
+                </>
+              )}
+            </Stack>
           )}
 
           {drafts.map((d, index) => (

@@ -152,3 +152,26 @@ Báo cáo Thất thoát tìm **người giảm giá** qua nhật ký theo cặp 
 ### 8.5 Kiểm
 Migration chạy trên schema trống và trên DB có dữ liệu do bộ test cũ tạo. Chưa thử huỷ một hoá đơn được trả **trước** migration (phần
 code đó không đổi).
+
+## 10. Bàn giao T3 — màn bán hàng (23/12/2026)
+Chỉ frontend, không đổi `types/api.ts`, `axios.ts`, `api/tenant.ts`. Hàm thuần: `sections/pos/split.ts`, `splitEvenly` ở
+`sections/checkout/utils.ts` (có test); hộp thoại: `sections/pos/split-dialogs.tsx`.
+
+### 10.1 Dùng lại cho T4 (trả lại món)
+| Thứ | Cách dùng |
+|---|---|
+| `LinePicker` (`split-dialogs.tsx`) | Hộp chọn món + số lượng: `lines`, `value` (`LinePicks`: id dòng → số lượng), `onChange`, `lineLock?(line)` trả lý do khoá dòng. Tự ẩn dòng `void` (gồm món đã trả lại) |
+| `validPicks`, `pickError` (`split.ts`) | Lọc lựa chọn theo đơn hiện tại thành `OrderLinePick[]`; báo lỗi chưa chọn / chọn hết đơn (Q16) |
+| `useSplitPreview(order, picks, enabled)` | Tiền hai phần từ server theo `version` + món chọn, có `error`, `retry`. Nhận cả đơn đã trả; tiền hoàn = `order.total − preview.remaining.total` |
+| `QuantityStepper` (thêm `min`), `useSubmitting`, `FreeTables` (`dialogs.tsx`) | Nút tăng / giảm; khoá chống gửi hai lần; lưới bàn trống |
+| `PaymentDialog` thêm `charge?: { total, title, pay }` | Thu một phần đơn bằng màn thanh toán có sẵn |
+| `ReceiptJob.partial`, `partialOrder` | Phiếu tạm tính của phần đã chọn, ghi "PHẦN TRẢ RIÊNG" |
+
+### 10.2 Điểm tự chốt
+1. Lý do khoá nút hiện thành chữ dưới các nút (điện thoại không rê chuột được), kèm gợi ý khi rê như các nút cũ.
+2. Đơn đang giảm giá cả đơn vẫn mở được "Tách / chuyển món", chỉ khoá phần "Đơn đang mở". Đơn **đích** đang giảm giá hiện mờ kèm lý do.
+3. Trả riêng ở đơn tại bàn: món chưa gửi bếp bị khoá trong hộp chọn (Q27). Đơn không có bàn thì chọn được, trả xong server tự gửi.
+4. Lúc thu tiền trả riêng, món, số tiền và `version` giữ cố định theo lần xem trước. Gặp 409 thì về bước chọn món.
+5. Trả riêng mất kết nối rồi thử lại gặp 409: lần trước có thể đã thu, nên bỏ lựa chọn cũ và nhắc xem màn Hoá đơn. Lỗi khác giữ nguyên lựa chọn.
+6. "Chia đều" thay các khoản đang nhập, giữ phương thức theo thứ tự; dùng được cả khi trả riêng. Sửa số tiền sau đó vẫn được.
+7. Thẻ bàn và đầu đơn hiện "Gộp từ Bàn 5"; đầu đơn hiện thêm "Tách từ Q1-…".

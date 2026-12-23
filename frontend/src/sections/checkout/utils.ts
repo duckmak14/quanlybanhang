@@ -56,6 +56,21 @@ export function totalChange(drafts: PaymentDraft[]): number {
     .reduce((sum, d) => sum + changeFor(d.amount, d.received), 0);
 }
 
+/** Chia đều cho 2–10 người (Q8), không quá số khoản mỗi lần trả. */
+export const MIN_SHARES = 2;
+export const MAX_SHARES = 10;
+
+/**
+ * Chia đều `total` cho `people` người: tổng luôn đúng bằng `total`, tiền lẻ dồn vào khoản đầu
+ * (100.000 / 3 → 33.334, 33.333, 33.333). Không chia được (mỗi người chưa đủ 1 đ, số người ngoài 2–10) → `null`.
+ */
+export function splitEvenly(total: number, people: number): number[] | null {
+  if (!Number.isInteger(total) || !Number.isInteger(people)) return null;
+  if (people < MIN_SHARES || people > MAX_SHARES || total < people) return null;
+  const share = Math.floor(total / people);
+  return [total - share * (people - 1), ...Array<number>(people - 1).fill(share)];
+}
+
 const NOTES = [10_000, 20_000, 50_000, 100_000, 200_000, 500_000];
 
 /**

@@ -29,6 +29,8 @@ import {
   useShops,
   sendOrder,
   moveOrder,
+  mergeOrder,
+  splitOrder,
   cancelOrder,
   createOrder,
   useShopMenu,
@@ -66,6 +68,8 @@ import {
 
 import type { LineChoice } from './dialogs';
 import type { MenuItemView } from './utils';
+import { splitLocks, mergedLabel, orderPlaceName } from './split';
+import { MergeDialog, SplitDialog, SplitPayDialog } from './split-dialogs';
 import { ItemDialog, MoveDialog, ReasonDialog, DiscountDialog } from './dialogs';
 import {
   minPrice,
@@ -97,6 +101,9 @@ type DialogState =
   | { kind: 'void'; line: OrderLine }
   | { kind: 'discount'; line?: OrderLine }
   | { kind: 'move' }
+  | { kind: 'merge' }
+  | { kind: 'split' }
+  | { kind: 'splitPay' }
   | { kind: 'cancel' }
   | { kind: 'pay' }
   | null;
@@ -115,6 +122,7 @@ export function OrderPanel({
   draft,
   tableGroups,
   busyTableIds,
+  openOrders,
   onCreated,
   onChanged,
   onBack,
@@ -124,6 +132,8 @@ export function OrderPanel({
   draft: OrderDraft | null;
   tableGroups: { id: string; name: string; tables: DiningTable[] }[];
   busyTableIds: Set<string>;
+  /** Đơn đang mở của quán (chọn đơn để gộp / chuyển món sang). */
+  openOrders: Order[];
   onCreated: (order: Order) => void;
   /** Đơn vừa đổi: tải lại danh sách đơn của màn tổng. */
   onChanged: () => void;
@@ -291,6 +301,13 @@ export function OrderPanel({
           {order ? order.code : 'Chưa tạo — gọi món đầu tiên để tạo đơn'}
           {channel ? ` · ${DELIVERY_CHANNEL_LABELS[channel]} ${channelRef ?? ''}` : ''}
         </Typography>
+        {order && (mergedLabel(order) || order.splitFromCode) && (
+          <Typography variant="caption" component="div" sx={{ color: 'info.dark' }}>
+            {[mergedLabel(order), order.splitFromCode && `Tách từ ${order.splitFromCode}`]
+              .filter(Boolean)
+              .join(' · ')}
+          </Typography>
+        )}
       </Box>
       {order && (
         <Typography variant="h6" sx={{ whiteSpace: 'nowrap' }}>
@@ -417,6 +434,12 @@ export function OrderPanel({
   const pending = order ? countNewLines(order) : 0;
   const sent = order ? hasSentLines(order) : false;
   const managerHint = canManage ? '' : 'Cần tài khoản Quản lý trở lên';
+  const locks = order ? splitLocks(order) : null;
+  // Điện thoại không rê chuột được: lý do khoá nút hiện thành chữ dưới các nút.
+  const lockReasons =
+    order && editable && locks && lines.some((l) => l.status !== 'void')
+      ? [...new Set([order.type === 'dine_in' ? locks.merge : null, locks.splitPay])].filter(Boolean)
+      : [];
   const activeLines = lines.filter((l) => l.status !== 'void').length;
 
   const saveCustomer = async () => {
@@ -434,8 +457,9 @@ export function OrderPanel({
     <Card sx={{ p: { xs: 1.5, sm: 2 } }}>
       {order && !isOpen && (
         <Alert severity="warning" sx={{ mb: 2 }}>
-          Đơn {ORDER_STATUS_LABELS[order.status].toLowerCase()} (có thể ở máy khác). Không sửa được
-          nữa.
+          Đơn {ORDER_STATUS_LABELS[order.status].toLowerCase()}
+          {order.mergedIntoCode ? ` vào ${order.mergedIntoCode}` : ''} (có thể ở máy khác). Không
+          sửa được nữa.
         </Alert>
       )}
       {order && loadError && (
@@ -553,13 +577,36 @@ export function OrderPanel({
             >
               Giảm giá đơn
             </HintButton>
-            {order.type === 'dine_in' && order.tableId ? (
+            {order.type === 'dine_in' && order.tableId && (
               <HintButton disabled={!editable || busy} onClick={() => setDialog({ kind: 'move' })}>
                 Chuyển bàn
               </HintButton>
-            ) : (
-              <Box />
             )}
+            {order.type === 'dine_in' && (
+              <>
+                <HintButton
+                  hint={locks?.merge ?? ''}
+                  disabled={!editable || busy || !!locks?.merge}
+                  onClick={() => setDialog({ kind: 'merge' })}
+                >
+                  Gộp bàn
+                </HintButton>
+                <HintButton
+                  hint={locks?.split ?? ''}
+                  disabled={!editable || busy || !!locks?.split}
+                  onClick={() => setDialog({ kind: 'split' })}
+                >
+                  Tách / chuyển món
+                </HintButton>
+              </>
+            )}
+            <HintButton
+              hint={locks?.splitPay ?? ''}
+              disabled={!editable || busy || !!locks?.splitPay}
+              onClick={() => setDialog({ kind: 'splitPay' })}
+            >
+              Trả riêng
+            </HintButton>
             <HintButton
               hint={sent ? managerHint : ''}
               color="error"
@@ -584,6 +631,11 @@ export function OrderPanel({
               In tạm tính
             </HintButton>
           </Box>
+          {lockReasons.map((reason) => (
+            <Typography key={reason} variant="caption" sx={{ color: 'text.secondary' }}>
+              {reason}
+            </Typography>
+          ))}
           <Button
             variant="contained"
             size="large"
@@ -689,6 +741,46 @@ export function OrderPanel({
           groups={tableGroups}
           busyTableIds={busyTableIds}
           onSubmit={(tableId) => apply((o) => moveOrder(o.id, o.version, tableId), 'Đã chuyển bàn')}
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {dialog?.kind === 'merge' && order && (
+        <MergeDialog
+          order={order}
+          openOrders={openOrders}
+          onSubmit={(from) =>
+            apply(
+              (o) => mergeOrder(o.id, o.version, { fromOrderId: from.id, fromVersion: from.version }),
+              `Đã gộp ${orderPlaceName(from)} vào ${orderPlaceName(order)}`
+            )
+          }
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {dialog?.kind === 'split' && order && (
+        <SplitDialog
+          order={order}
+          openOrders={openOrders}
+          tableGroups={tableGroups}
+          busyTableIds={busyTableIds}
+          onSubmit={(picks, target, name) =>
+            apply((o) => splitOrder(o.id, o.version, picks, target), `Đã chuyển món sang ${name}`)
+          }
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {dialog?.kind === 'splitPay' && order && (
+        <SplitPayDialog
+          order={order}
+          shop={shop}
+          onPaid={() => {
+            mutate();
+            onChanged();
+          }}
+          onConflict={fail}
           onClose={() => setDialog(null)}
         />
       )}
