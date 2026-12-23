@@ -10,6 +10,8 @@ import type {
   Order,
   Tenant,
   Gender,
+  Payroll,
+  Payslip,
   PayKind,
   PayRate,
   Recipes,
@@ -35,6 +37,7 @@ import type {
   ShopTables,
   Attendance,
   ReportRows,
+  PaidMethod,
   OptionGroup,
   DiningTable,
   ServiceMode,
@@ -55,6 +58,7 @@ import type {
   ReportFilter,
   ReportLosses,
   PayMonthList,
+  PayrollIssue,
   ShiftTemplate,
   StockMovement,
   ShopTimesheet,
@@ -66,11 +70,13 @@ import type {
   EmployeeDetail,
   LeaveAllowance,
   CopyWeekResult,
+  PayslipSummary,
   StockDocDetail,
   StockDocStatus,
   FoodCostReport,
   ReportTimeline,
   AllowanceBasis,
+  MySalaryAdvance,
   EmployeePayRate,
   DeliveryChannel,
   ReportChannelRow,
@@ -1254,4 +1260,98 @@ export async function createSalaryAdvance(input: {
 export async function voidSalaryAdvance(id: string, reason: string) {
   const res = await axios.post<SalaryAdvance>(endpoints.pay.voidAdvance(id), { reason });
   return res.data;
+}
+
+// ----------------------------------------------------------------------
+// Lương: bảng lương tháng (chỉ Chủ quán; `month` = `yyyy-mm`, `null` thì không gọi, tránh 403).
+
+/** Nháp (tính lại mỗi lần đọc) hoặc ảnh chụp đã chốt. */
+export function usePayroll(month: string | null) {
+  const { data, error, isLoading, mutate } = useSWR<Payroll>(
+    month ? endpoints.payroll.details(month) : null,
+    fetcher
+  );
+  return { payroll: data ?? null, error, isLoading, mutate };
+}
+
+/** Vấn đề trước khi chốt; tháng đã chốt thì rỗng. */
+export function usePayrollIssues(month: string | null) {
+  const { data, error, isLoading, mutate } = useSWR<{ month: string; issues: PayrollIssue[] }>(
+    month ? endpoints.payroll.issues(month) : null,
+    fetcher
+  );
+  return { issues: data?.issues ?? [], error, isLoading, mutate };
+}
+
+/** Tải lại bảng lương / vấn đề và danh sách thưởng phạt, ứng (cờ `locked`) đang mở. */
+function refreshPayroll() {
+  return globalMutate(
+    (key) =>
+      typeof key === 'string' &&
+      ['/api/payroll/', endpoints.pay.adjustments, endpoints.pay.advances, '/api/me/payslips'].some(
+        (prefix) => key.startsWith(prefix)
+      )
+  );
+}
+
+/** Chưa hết tháng → 409 `month_not_ended`; đã chốt / tháng sau đang chốt → 409 `payroll_locked`. */
+export async function lockPayroll(month: string) {
+  const res = await axios.post<Payroll>(endpoints.payroll.lock(month), { confirm: true });
+  await refreshPayroll();
+  return res.data;
+}
+
+/** Có người đã trả → 409 `already_paid`; tháng sau đang chốt → 409 `payroll_locked`. */
+export async function reopenPayroll(month: string, reason: string) {
+  const res = await axios.post<Payroll>(endpoints.payroll.reopen(month), { reason });
+  await refreshPayroll();
+  return res.data;
+}
+
+/** `paidAt` (ISO) bỏ trống = bây giờ. Đã đánh dấu rồi → 409 `already_paid`. */
+export async function markPayslipPaid(
+  month: string,
+  userId: string,
+  input: { method: PaidMethod; paidAt?: string }
+) {
+  const res = await axios.post<Payslip>(endpoints.payroll.paid(month, userId), input);
+  await refreshPayroll();
+  return res.data;
+}
+
+export async function unmarkPayslipPaid(month: string, userId: string, reason: string) {
+  const res = await axios.delete<Payslip>(endpoints.payroll.paid(month, userId), {
+    data: { reason },
+  });
+  await refreshPayroll();
+  return res.data;
+}
+
+// Phiếu lương của tôi (mọi vai trò).
+
+/** Các tháng đang chốt, mới nhất trước, không kèm dòng. */
+export function useMyPayslips() {
+  const { data, error, isLoading, mutate } = useSWR<PayslipSummary[]>(
+    endpoints.myPay.payslips,
+    fetcher
+  );
+  return { payslips: data ?? [], error, isLoading, mutate };
+}
+
+/** Tháng chưa chốt / không có phiếu → 404. */
+export function useMyPayslip(month: string | null) {
+  const { data, error, isLoading, mutate } = useSWR<Payslip>(
+    month ? endpoints.myPay.payslip(month) : null,
+    fetcher
+  );
+  return { payslip: data ?? null, error, isLoading, mutate };
+}
+
+/** Khoản ứng của tôi, kể cả tháng chưa chốt và khoản đã huỷ. */
+export function useMySalaryAdvances() {
+  const { data, error, isLoading, mutate } = useSWR<MySalaryAdvance[]>(
+    endpoints.myPay.advances,
+    fetcher
+  );
+  return { advances: data ?? [], error, isLoading, mutate };
 }

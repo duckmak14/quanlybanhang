@@ -19,6 +19,12 @@ pub enum AppError {
     UserDisabled,
     /// Dữ liệu thuộc tháng đã chốt lương (ngày 1 của tháng đó): 409, `code = payroll_locked`.
     PayrollLocked(chrono::NaiveDate),
+    /// Chốt lương tháng chưa kết thúc theo ngày kinh doanh: 409, `code = month_not_ended`.
+    MonthNotEnded(chrono::NaiveDate),
+    /// Thao tác cần tháng đang chốt lương (mở lại, đã trả): 409, `code = payroll_not_locked`.
+    PayrollNotLocked(chrono::NaiveDate),
+    /// Phiếu lương đã đánh dấu đã trả: 409, `code = already_paid`.
+    AlreadyPaid(String),
     /// Thao tác bắt buộc có lý do: 400, `code = reason_required`.
     ReasonRequired,
     /// Sai quá nhiều lần (đăng nhập / đổi mật khẩu): 429 + `Retry-After`, `code = too_many_attempts`.
@@ -72,6 +78,20 @@ impl IntoResponse for AppError {
                 ),
                 Some("payroll_locked"),
             ),
+            AppError::MonthNotEnded(month) => (
+                StatusCode::CONFLICT,
+                format!(
+                    "Tháng {} chưa kết thúc nên chưa chốt lương được.",
+                    month.format("%m/%Y")
+                ),
+                Some("month_not_ended"),
+            ),
+            AppError::PayrollNotLocked(month) => (
+                StatusCode::CONFLICT,
+                format!("Tháng {} chưa chốt lương.", month.format("%m/%Y")),
+                Some("payroll_not_locked"),
+            ),
+            AppError::AlreadyPaid(m) => (StatusCode::CONFLICT, m, Some("already_paid")),
             AppError::ReasonRequired => (
                 StatusCode::BAD_REQUEST,
                 "Cần nhập lý do.".to_owned(),

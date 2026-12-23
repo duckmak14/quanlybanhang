@@ -9,6 +9,7 @@ mod menu;
 mod orders;
 mod pay_inputs;
 mod payments;
+mod payroll;
 mod payroll_lock;
 mod platform;
 mod recipes;
@@ -190,6 +191,18 @@ fn api() -> Router<AppState> {
             get(pay_inputs::list_advances).post(pay_inputs::create_advance),
         )
         .route("/salary-advances/{id}/void", post(pay_inputs::void_advance))
+        // Lương: bảng lương tháng (Chủ quán), phiếu lương của tôi (mọi vai trò) (T2).
+        .route("/payroll/{month}", get(payroll::get))
+        .route("/payroll/{month}/issues", get(payroll::issues))
+        .route("/payroll/{month}/lock", post(payroll::lock))
+        .route("/payroll/{month}/reopen", post(payroll::reopen))
+        .route(
+            "/payroll/{month}/payslips/{user_id}/paid",
+            post(payroll::mark_paid).delete(payroll::unmark_paid),
+        )
+        .route("/me/payslips", get(payroll::my_payslips))
+        .route("/me/payslips/{month}", get(payroll::my_payslip))
+        .route("/me/salary-advances", get(payroll::my_advances))
         // Báo cáo bán hàng (docs/plans/reports.md, T1).
         .route("/reports/summary", get(reports::summary))
         .route("/reports/timeline", get(reports::timeline))

@@ -122,9 +122,9 @@ ca vắng, ngày nghỉ theo loại, phụ cấp, điều chỉnh, ứng, nợ �
 | POST | `/api/payroll/{yyyy-mm}/lock` | `{ confirm: true }`; tháng chưa kết thúc theo ngày kinh doanh, hoặc tháng sau đang chốt → 409 (mục 8.4) |
 | POST | `/api/payroll/{yyyy-mm}/reopen` | `{ reason }`; có người đã trả, hoặc tháng sau đang chốt → 409 (mục 8.4) |
 | POST / DELETE | `/api/payroll/{yyyy-mm}/payslips/{userId}/paid` | đánh dấu / bỏ đánh dấu đã trả (`method`, `paidAt`; bỏ: `reason`) |
-| GET | `/api/me/payslips` ; `/api/me/payslips/{yyyy-mm}` ; `/api/me/salary-advances` | mọi vai trò, chỉ tháng đã chốt |
+| GET | `/api/me/payslips` ; `/api/me/payslips/{yyyy-mm}` ; `/api/me/salary-advances` | mọi vai trò; phiếu chỉ của tháng đang chốt, khoản ứng thì mọi tháng (Q13) |
 
-Lỗi: `payroll_locked` (409), `month_not_ended` (409), `already_paid` (409), `reason_required` (400), không phải Chủ quán
+Lỗi: `payroll_locked` (409), `month_not_ended` (409), `already_paid` (409), `payroll_not_locked` (409), `reason_required` (400), không phải Chủ quán
 (403). Bảng công / chấm công / đơn nghỉ của tháng đã chốt trả thêm `payrollLocked: true` để màn hình cảnh báo (Q12).
 Nhật ký: `GET /api/audit-log` lọc các hành động lương khi người xem không phải Chủ quán (Q27).
 
@@ -237,3 +237,97 @@ hàng, chấm công (khoá ngoại tới `tenants`). Test `payroll_input_waits_f
   `useCurrentPayRates`; `createPayRate` / `deletePayRate` tự tải lại danh sách này và lịch sử mức lương đang mở.
 - `DELETE /api/employee-allowances/{id}`: xoá dòng gán nhầm, dòng trước đó cùng loại áp dụng trở lại; cùng luật khoá với xoá mức
   lương. Muốn dừng phụ cấp thì thêm dòng 0 đ, không xoá.
+
+## 9. Bàn giao T2 (tính lương, chốt, phiếu lương)
+`src/payroll.rs` (hàm thuần), `routes/payroll.rs`, 3 lỗi mới ở `error.rs`, `payrollLocked` ở chấm công / đơn nghỉ / bảng công, kiểu +
+`endpoints.payroll` / `endpoints.myPay` + hook. Không thêm migration. 5 ví dụ mục 3 là unit test, ra đúng số trong plan.
+
+### 9.1 Quyết định khi làm (chỗ plan không nói rõ)
+**Ngày và giờ công**
+- Ngày công = ngày công của bảng công (ngày bắt đầu ca; lượt ngoài lịch: ngày địa phương lúc vào), để tổng giờ khớp bảng công
+  (Q20). "Ngày kinh doanh" chỉ dùng cho: tháng đã kết thúc chưa, ngày ứng, ngày bị khoá tài khoản.
+- Lượt chưa chấm ra có `worked` 0: phút làm thêm đã nhập trước cũng tính 0 (làm thêm ≤ `worked`).
+- Dòng `overtime` cũng tách theo quán như `regular` (Q4); mỗi dòng làm tròn xuống riêng, lệch tối đa 1 đ mỗi quán.
+- Người lương tháng và ngày chưa có mức lương: vẫn có dòng `regular` theo từng quán với `rate = null`, `amount = 0`, chỉ để xem giờ
+  và chia chi phí theo quán (Q4, Q15).
+
+**Lương tháng**
+- Nhiều mức trong tháng: ngày trừ dùng mức của đoạn chứa ngày đó; tổng trừ không vượt tổng `base` của tháng.
+- Một ngày trừ tối đa một ngày: nửa ngày không lương + ca còn lại vắng = 1, không phải 1,5. Nửa ngày phép năm + ca còn lại vắng =
+  0,5 (Q22: không trừ phép năm). Phạt vắng vẫn đếm theo **ca**.
+- Chỉ xét ngày nghỉ / vắng trong `[hired_on, left_on]`: ca xếp sau ngày nghỉ việc không trừ, không phạt, phép không trả. Giờ công
+  thật ngoài khoảng này vẫn trả.
+- Nháp của tháng đang chạy tính `base` và phụ cấp tháng cho **cả tháng** (dự tính), giờ công tới hiện tại.
+
+**Phép năm người theo giờ**
+- Ca "bị nghỉ" gồm ca đã đánh dấu và ca được đơn phủ nhưng xếp sau khi duyệt (cùng định nghĩa bảng công). Ca vẫn đi làm chỉ
+  tính giờ công, không trả thêm phép. Ngày đầu / cuối đơn bị tách chỉ có một nửa là phép: một nửa giờ ca.
+
+**Phụ cấp, người chưa có mức lương**
+- Phụ cấp tháng đổi mức giữa tháng: chia theo ngày của từng đoạn như lương tháng; `per_workday` nhân số ngày đi làm của đoạn.
+- Chưa có mức lương nào: không phạt (Q26). Có mức từ giữa tháng nhưng có công trước đó: phần trước 0 đ, phiếu vẫn `noRate = true`.
+- `payKind` là kiểu ở cuối tháng (hoặc ngày làm cuối).
+
+**Ai có phiếu (Q18)**: có công, có phép năm, có điều chỉnh, ứng hoặc nợ ứng. Người **còn làm** thì chỉ cần có khoản được trả
+(lương tháng, phụ cấp tháng) dù không chấm công. Người nghỉ việc / bị khoá tính tới cuối tháng mà không có các mục trên: không có
+phiếu; nếu nghỉ / khoá ngay trong tháng thì có cảnh báo `payslip_skipped` kèm số tiền.
+
+**Nợ ứng**: chỉ lấy từ phiếu của tháng liền trước **đang chốt**; tháng trước còn nháp thì nợ = 0 và có cảnh báo
+`previous_month_open`. Khấu trừ vượt lương không thành nợ, chỉ phần ứng chưa trừ hết mới thành nợ (đúng công thức mục 3).
+
+### 9.2 API
+`{m}` = `yyyy-mm`, sai dạng → 400. Mục đầu chỉ Chủ quán (vai trò khác 403).
+
+| API | Request | Response |
+|---|---|---|
+| `GET /api/payroll/{m}` | — | `Payroll`: `{month, from, to, status: draft\|locked, lockedAt, lockedByName, reopenedAt, reopenedByName, reopenReason, monthEnded, nextMonthLocked, payslips}` |
+| `GET …/issues` | — | `{month, issues: [{kind, userId, userName, shopId, shopName, date, amount}]}`; tháng đã chốt: rỗng |
+| `POST …/lock` | `{confirm: true}` | `Payroll` đã chốt; thiếu `confirm` → 400 |
+| `POST …/reopen` | `{reason}` | `Payroll` về nháp |
+| `POST …/payslips/{userId}/paid` | `{method: cash\|transfer, paidAt?}` (ISO 8601, mặc định bây giờ; không tương lai, không trước tháng lương) | `Payslip` |
+| `DELETE` cùng đường dẫn | body `{reason}` | `Payslip` |
+| `GET /api/me/payslips` | — | `PayslipSummary[]` (không có `lines`), tháng mới nhất trước |
+| `GET /api/me/payslips/{m}` | — | `Payslip`; chưa chốt / không có phiếu → 404 |
+| `GET /api/me/salary-advances` | — | `[{id, advancedOn, amount, note, voidedAt, voidReason}]` |
+
+`Payslip` = `{month, userId, userName, role, payKind, noRate, workedMinutes, overtimeMinutes, gross, deductions, advances, carriedDebt,
+net, paidAt, paidMethod, paidByName, lines: [{kind, label, shopId, shopName, quantity, unit, rate, amount}]}`.
+
+| Lỗi | Khi nào |
+|---|---|
+| 409 `month_not_ended` | chốt tháng chưa kết thúc theo ngày kinh doanh |
+| 409 `payroll_locked` | chốt tháng đã chốt; chốt / mở lại khi tháng sau đang chốt (`message` nêu đúng tháng) |
+| 409 `payroll_not_locked` | mở lại / đánh dấu trả khi tháng chưa chốt |
+| 409 `already_paid` | trả hai lần; mở lại khi đã có người được trả |
+| 409 không `code` | bỏ đánh dấu phiếu chưa trả |
+| 400 `reason_required` | thiếu lý do mở lại / bỏ đánh dấu |
+
+`issues.kind`: `previous_month_open`, `open_attendance`, `unapproved_attendance`, `pending_leave` (`date` = ngày bắt đầu đơn), `no_rate`,
+`carried_debt` (`amount` = nợ), `missing_left_on` (bị khoá mà hồ sơ chưa có ngày nghỉ việc: lương tháng đang tính tới hết tháng),
+`payslip_skipped`. Không loại nào chặn chốt.
+
+Nhật ký: `payroll.lock`, `payroll.reopen` (`targetType: payroll_run`, nhãn `MM/YYYY`); `payroll.pay`, `payroll.unpay` (`payslip`, nhãn
+`<tên> · MM/YYYY`). Trường: `payslipCount`, `gross`, `deductions`, `advances`, `carriedDebt`, `net`, `reason`, `paidAt`, `paidMethod`.
+
+### 9.3 Đồng thời
+- Chốt / mở lại: `payroll_lock::hold_exclusive` là lệnh đầu tiên. Đọc bảng lương, đánh dấu / bỏ đánh dấu trả: `hold` (`FOR SHARE`),
+  nên trả song song với mở lại chỉ một bên thắng (test `payroll_lock_reopen_and_pay_do_not_race`).
+- Chấm công, ca, đơn nghỉ đọc bằng **một câu lệnh**: các bảng này sửa được cả khi đang chốt, đọc nhiều lệnh có thể thấy lượt chấm
+  và ca ở hai thời điểm khác nhau.
+- Cả cửa hàng tính bằng số truy vấn cố định, không theo số người; phiếu và dòng ghi bằng `UNNEST`.
+
+### 9.4 T4 cần biết
+- Hook: `usePayroll`, `usePayrollIssues`, `lockPayroll`, `reopenPayroll`, `markPayslipPaid`, `unmarkPayslipPaid`, `useMyPayslips`,
+  `useMyPayslip`, `useMySalaryAdvances`. Bốn hàm ghi tự tải lại bảng lương, vấn đề, danh sách thưởng phạt / ứng. Thêm / huỷ thưởng
+  phạt (`createPayAdjustment`…) **không** tự tải lại bảng lương: gọi `mutate` của `usePayroll`.
+- `label` hiện nguyên văn; tên quán lấy từ `shopName`. Dòng `regular` có `rate = null` là dòng thông tin 0 đ: hiện giờ, đừng hiện "0 đ".
+  `rate` chỉ để hiển thị (đ / giờ với `minute`, đã nhân hệ số với làm thêm).
+- `net` ≥ 0 nên có thể khác tổng các dòng khi khấu trừ / ứng vượt lương.
+- VietQR: STK từ `GET /api/employees` (`sensitive.bank*`, chỉ Chủ quán). CSV bảng công: `GET /api/shops/{id}/timesheet` từng quán.
+- `payrollLocked` trên `Attendance` / `LeaveRequest` khai báo tuỳ chọn trong TS (dữ liệu mẫu của test cũ không có); backend luôn trả.
+  Bảng công có cờ ở cấp ngoài cùng (`ShopTimesheet`, `MyTimesheet`).
+
+### 9.5 Cần Chủ dự án quyết định
+- **Phép năm nửa ngày của người theo giờ khi ca dài cả ngày.** Q7 trả theo giờ của ca bị đánh dấu, và duyệt đơn nửa ngày đánh dấu
+  trọn ca (theo giờ bắt đầu), nên ca 08:00–16:00 xin nghỉ sáng được trả đủ 8 giờ phép dù chỉ trừ 0,5 ngày phép. Đang làm đúng
+  theo plan. Phương án: nửa ngày tối đa 4 giờ.

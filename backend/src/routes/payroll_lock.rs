@@ -4,7 +4,7 @@
 //! Chống đua với thao tác chốt: hai bên cùng khoá dòng `tenants` của cửa hàng, **trước mọi khoá khác** trong
 //! transaction:
 //! - Ghi dữ liệu lương (các hàm dưới đây): `FOR SHARE` — nhiều người nhập song song được.
-//! - Chốt / mở lại (T2): `SELECT 1 FROM tenants WHERE id = app_tenant_id() FOR NO KEY UPDATE`, rồi mới đọc dữ liệu
+//! - Chốt / mở lại (`hold_exclusive`): `FOR NO KEY UPDATE`, rồi mới đọc dữ liệu
 //!   tính lương và ghi `payroll_runs`. Khoá này chờ mọi lượt nhập đang dở và chặn lượt mới tới khi commit; đổi cài đặt
 //!   lương (`UPDATE tenants`) cũng bị xếp hàng; khoá ngoại (`FOR KEY SHARE`) của bán hàng, chấm công không bị chặn.
 //!
@@ -19,8 +19,17 @@ pub fn month_start(date: NaiveDate) -> NaiveDate {
     date.with_day(1).unwrap_or(date)
 }
 
-async fn hold(tx: &mut Tx) -> AppResult<()> {
+/// Khoá chia sẻ: chờ thao tác chốt / mở lại đang chạy, chặn thao tác mới tới khi commit.
+pub async fn hold(tx: &mut Tx) -> AppResult<()> {
     sqlx::query("SELECT 1 FROM tenants WHERE id = app_tenant_id() FOR SHARE")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Chốt / mở lại: gọi đầu tiên trong transaction, trước mọi truy vấn khác.
+pub async fn hold_exclusive(tx: &mut Tx) -> AppResult<()> {
+    sqlx::query("SELECT 1 FROM tenants WHERE id = app_tenant_id() FOR NO KEY UPDATE")
         .execute(&mut **tx)
         .await?;
     Ok(())

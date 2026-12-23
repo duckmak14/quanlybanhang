@@ -58,6 +58,8 @@ pub struct LeaveRequestDto {
     created_at: DateTime<Utc>,
     /// Người xem duyệt / từ chối được đơn này (không tính trạng thái).
     can_decide: bool,
+    /// Có ngày nghỉ thuộc tháng đã chốt lương: sửa vẫn được nhưng phiếu lương không đổi theo.
+    payroll_locked: bool,
 }
 
 // $1 = người xem, $2 = vai trò người xem. Chỉ ghép hằng số.
@@ -71,7 +73,9 @@ fn select_leave() -> String {
            l.half, l.days::float8 AS days, l.annual_days::float8 AS annual_days, \
            l.unpaid_days::float8 AS unpaid_days, l.reason, l.status, l.decided_by, \
            d.display_name AS decided_by_name, l.decided_at, l.decision_note, l.created_by, \
-           c.display_name AS created_by_name, l.created_at, {CAN_DECIDE} AS can_decide \
+           c.display_name AS created_by_name, l.created_at, {CAN_DECIDE} AS can_decide, \
+           EXISTS (SELECT 1 FROM payroll_runs r WHERE r.status = 'locked' AND r.month <= l.end_date \
+             AND r.month >= date_trunc('month', l.start_date)::date) AS payroll_locked \
          FROM leave_requests l JOIN users u ON u.id = l.user_id JOIN users c ON c.id = l.created_by \
          LEFT JOIN users d ON d.id = l.decided_by \
          WHERE (l.user_id = $1 OR {CAN_DECIDE})"
@@ -79,12 +83,13 @@ fn select_leave() -> String {
 }
 
 /// Trường hiển thị / tự tính: không đưa vào nhật ký.
-const AUDIT_IGNORED: [&str; 6] = [
+const AUDIT_IGNORED: [&str; 7] = [
     "userName",
     "userRole",
     "decidedByName",
     "createdByName",
     "canDecide",
+    "payrollLocked",
     "decidedAt",
 ];
 

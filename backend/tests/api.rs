@@ -7501,3 +7501,711 @@ async fn payroll_input_waits_for_running_lock() {
     locking.commit().await.unwrap();
     assert_locked(input.await.unwrap(), "11/2026");
 }
+
+// ----------------------------------------------------------------------
+// Lương 5a, T2 (docs/plans/payroll.md): bảng lương, chốt, mở lại, đã trả, phiếu của tôi.
+
+/// Ca `08:00–16:00` ngày `date`; `minutes` = Some((phút vào muộn, phút làm thêm)) thì có lượt chấm ra đúng giờ. Trả (ca, lượt).
+async fn worked_shift(
+    ctx: &Ctx,
+    t: &Tenant,
+    shop: &str,
+    user: &str,
+    date: &str,
+    minutes: Option<(i64, i64)>,
+) -> (Value, Value) {
+    let o = &t.owner_token;
+    let body = json!({ "userId": user, "workDate": date, "startTime": "08:00", "endTime": "16:00" });
+    let (status, shift) = new_work_shift(ctx, o, shop, body).await;
+    assert_eq!(status, StatusCode::OK, "{shift}");
+    let Some((late, overtime)) = minutes else {
+        return (shift, Value::Null);
+    };
+    let starts: chrono::DateTime<chrono::Utc> = shift["startsAt"].as_str().unwrap().parse().unwrap();
+    let attendance = ok_post(
+        ctx,
+        o,
+        &format!("/api/shops/{shop}/attendances"),
+        json!({ "userId": user, "shiftId": shift["id"], "checkInAt": iso(starts + chrono::Duration::minutes(late)),
+                "checkOutAt": shift["endsAt"], "reason": "Bổ sung" }),
+    )
+    .await;
+    if overtime > 0 {
+        let path = format!("/api/attendances/{}", id_of(&attendance));
+        let (status, body) = patch(
+            ctx,
+            o,
+            &path,
+            json!({ "overtimeMinutes": overtime, "reason": "Khách đông" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    (shift, attendance)
+}
+
+async fn approved_leave(ctx: &Ctx, t: &Tenant, body: Value) -> Value {
+    let leave = ok_post(ctx, &t.owner_token, "/api/leave-requests", body).await;
+    let path = format!("/api/leave-requests/{}/approve", id_of(&leave));
+    ok_post(ctx, &t.owner_token, &path, json!({})).await
+}
+
+async fn add_rate(ctx: &Ctx, t: &Tenant, user: &str, kind: &str, amount: i64, from: &str) {
+    let path = format!("/api/employees/{user}/pay-rates");
+    let body = json!({ "kind": kind, "amount": amount, "effectiveFrom": from });
+    ok_post(ctx, &t.owner_token, &path, body).await;
+}
+
+async fn payroll_of(ctx: &Ctx, t: &Tenant, month: &str) -> Value {
+    let (status, body) = get(ctx, &t.owner_token, &format!("/api/payroll/{month}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+async fn lock_payroll(ctx: &Ctx, t: &Tenant, month: &str) -> (StatusCode, Value) {
+    post(
+        ctx,
+        &t.owner_token,
+        &format!("/api/payroll/{month}/lock"),
+        json!({ "confirm": true }),
+    )
+    .await
+}
+
+fn assert_code((status, body): (StatusCode, Value), expected: StatusCode, code: &str) {
+    assert_eq!(status, expected, "{body}");
+    assert_eq!(body["code"], code, "{body}");
+}
+
+/// Tổng tiền các dòng cùng loại.
+fn line_sum(slip: &Value, kind: &str) -> i64 {
+    let lines = slip["lines"].as_array().unwrap();
+    lines
+        .iter()
+        .filter(|l| l["kind"] == kind)
+        .map(|l| l["amount"].as_i64().unwrap())
+        .sum()
+}
+
+fn issue_kinds(body: &Value) -> Vec<(String, Value)> {
+    let items = body["issues"].as_array().unwrap();
+    items
+        .iter()
+        .map(|i| (i["kind"].as_str().unwrap().to_owned(), i["userId"].clone()))
+        .collect()
+}
+
+/// Nháp → chốt → sửa công không đổi phiếu → đã trả → bỏ đã trả → mở lại → chốt lại ra số mới; phiếu của tôi.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn payroll_month_flow() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let o = t.owner_token.as_str();
+    let shop = first_shop(&ctx, &t).await;
+    let an_token = user_token(&ctx, &t, "nv-an", "Staff", vec![&shop]).await;
+    let an = me_id(&ctx, &an_token).await;
+    let binh_token = user_token(&ctx, &t, "binh", "Manager", vec![&shop]).await;
+    let binh = me_id(&ctx, &binh_token).await;
+    let (chi, _) = create_staff(&ctx, o, "chi", vec![shop.clone()]).await;
+    let (status, _) = patch(
+        &ctx,
+        o,
+        "/api/tenant",
+        json!({ "overtimeMultiplier": 1.5, "latePenaltyAmount": 20_000 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // An theo giờ: hai ngày làm (một ngày làm thêm 60, một ngày muộn 30), một ngày phép có ca 8 giờ.
+    add_rate(&ctx, &t, &an, "hourly", 25_000, "2026-11-01").await;
+    worked_shift(&ctx, &t, &shop, &an, "2026-11-02", Some((0, 60))).await;
+    let (_, late) = worked_shift(&ctx, &t, &shop, &an, "2026-11-03", Some((30, 0))).await;
+    let (leave_shift, _) = worked_shift(&ctx, &t, &shop, &an, "2026-11-04", None).await;
+    let annual = json!({ "userId": an, "kind": "annual", "startDate": "2026-11-04" });
+    let leave = approved_leave(&ctx, &t, annual).await;
+    assert_eq!(leave["payrollLocked"], false);
+    let lunch = ok_post(
+        &ctx,
+        o,
+        "/api/allowance-types",
+        json!({ "name": "Ăn trưa", "basis": "per_workday" }),
+    )
+    .await;
+    ok_post(
+        &ctx,
+        o,
+        &format!("/api/employees/{an}/allowances"),
+        json!({ "allowanceTypeId": lunch["id"], "amount": 30_000, "effectiveFrom": "2026-11-01" }),
+    )
+    .await;
+    let adjust =
+        |amount: i64, reason: &str| json!({ "userId": an, "month": "2026-11", "amount": amount, "reason": reason });
+    ok_post(&ctx, o, "/api/pay-adjustments", adjust(-50_000, "Vỡ ly")).await;
+    let voided = ok_post(&ctx, o, "/api/pay-adjustments", adjust(999, "Nhầm")).await;
+    ok_post(
+        &ctx,
+        o,
+        &format!("/api/pay-adjustments/{}/void", id_of(&voided)),
+        json!({ "reason": "Nhầm" }),
+    )
+    .await;
+    ok_post(
+        &ctx,
+        o,
+        "/api/salary-advances",
+        json!({ "userId": an, "advancedOn": "2026-11-20", "amount": 100_000, "note": "Tiền nhà" }),
+    )
+    .await;
+
+    // Bình cố định tháng như ví dụ 2 của plan (hệ số 1,5): trừ 2,5 ngày, làm thêm 60 phút.
+    add_rate(&ctx, &t, &binh, "monthly", 7_800_000, "2026-01-01").await;
+    worked_shift(&ctx, &t, &shop, &binh, "2026-11-02", Some((0, 60))).await;
+    worked_shift(&ctx, &t, &shop, &binh, "2026-11-12", None).await;
+    for body in [
+        json!({ "userId": binh, "kind": "unpaid", "startDate": "2026-11-10" }),
+        json!({ "userId": binh, "kind": "sick", "startDate": "2026-11-11", "half": "am" }),
+    ] {
+        approved_leave(&ctx, &t, body).await;
+    }
+    // Chi chưa có mức lương nhưng có công; thêm một đơn nghỉ chờ duyệt.
+    worked_shift(&ctx, &t, &shop, &chi, "2026-11-05", Some((0, 0))).await;
+    ok_post(
+        &ctx,
+        o,
+        "/api/leave-requests",
+        json!({ "userId": chi, "kind": "sick", "startDate": "2026-11-30" }),
+    )
+    .await;
+
+    let draft = payroll_of(&ctx, &t, "2026-11").await;
+    assert_eq!(
+        (&draft["status"], &draft["monthEnded"]),
+        (&json!("draft"), &json!(true))
+    );
+    assert_eq!(
+        (&draft["from"], &draft["to"]),
+        (&json!("2026-11-01"), &json!("2026-11-30"))
+    );
+    let slips = &draft["payslips"];
+    assert_eq!(slips.as_array().unwrap().len(), 3, "Chủ quán không có phiếu: {draft}");
+    let slip = find(slips, "userId", &an);
+    assert_eq!((&slip["payKind"], &slip["noRate"]), (&json!("hourly"), &json!(false)));
+    for (kind, amount) in [
+        ("regular", 387_500),
+        ("overtime", 37_500),
+        ("paid_leave", 200_000),
+        ("allowance", 60_000),
+        ("late_penalty", -20_000),
+        ("adjustment", -50_000),
+        ("advance", -100_000),
+    ] {
+        assert_eq!(line_sum(slip, kind), amount, "{kind}: {slip}");
+    }
+    assert_eq!(slip["gross"], 685_000);
+    assert_eq!(slip["deductions"], 70_000);
+    assert_eq!(slip["net"], 515_000);
+    let regular = find(&slip["lines"], "kind", "regular");
+    assert_eq!(regular["quantity"], 930.0);
+    assert_eq!((&regular["shopId"], &regular["unit"]), (&json!(shop), &json!("minute")));
+    assert!(regular["shopName"].is_string());
+    let slip_b = find(slips, "userId", &binh);
+    assert_eq!(line_sum(slip_b, "base"), 7_800_000);
+    assert_eq!(line_sum(slip_b, "day_deduction"), -750_000);
+    assert_eq!(line_sum(slip_b, "overtime"), 56_250);
+    assert_eq!(slip_b["net"], 7_106_250);
+    let slip_c = find(slips, "userId", &chi);
+    assert_eq!((&slip_c["noRate"], &slip_c["net"]), (&json!(true), &json!(0)));
+    assert!(slip_c["payKind"].is_null());
+
+    // Giờ công trùng bảng công (Q20).
+    let (_, sheet) = get(&ctx, o, &format!("/api/shops/{shop}/timesheet?month=2026-11")).await;
+    assert_eq!(sheet["payrollLocked"], false);
+    for s in slips.as_array().unwrap() {
+        let row = find(&sheet["rows"], "userId", s["userId"].as_str().unwrap());
+        assert_eq!(row["workedMinutes"], s["workedMinutes"], "{row}");
+    }
+
+    let issues_path = "/api/payroll/2026-11/issues";
+    let (status, issues) = get(&ctx, o, issues_path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        issue_kinds(&issues),
+        [
+            ("pending_leave".to_owned(), json!(chi)),
+            ("no_rate".to_owned(), json!(chi))
+        ]
+    );
+
+    // Chưa chốt: nhân viên chưa thấy phiếu; mở lại / đánh dấu trả → 409.
+    let (_, mine) = get(&ctx, &an_token, "/api/me/payslips").await;
+    assert_eq!(mine, json!([]));
+    let (status, _) = get(&ctx, &an_token, "/api/me/payslips/2026-11").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let reopen = "/api/payroll/2026-11/reopen";
+    let paid = format!("/api/payroll/2026-11/payslips/{an}/paid");
+    let reason = json!({ "reason": "Sửa công" });
+    let cash = json!({ "method": "cash" });
+    let not_locked = "payroll_not_locked";
+    assert_code(
+        post(&ctx, o, reopen, reason.clone()).await,
+        StatusCode::CONFLICT,
+        not_locked,
+    );
+    assert_code(
+        post(&ctx, o, &paid, cash.clone()).await,
+        StatusCode::CONFLICT,
+        not_locked,
+    );
+
+    // Chốt: bắt buộc xác nhận, tháng đã kết thúc; tháng sai dạng → 400.
+    let lock_path = "/api/payroll/2026-11/lock";
+    let (status, _) = post(&ctx, o, lock_path, json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let this_month = business_today(&ctx, &t).await.format("%Y-%m").to_string();
+    assert_eq!(payroll_of(&ctx, &t, &this_month).await["monthEnded"], false);
+    assert_code(
+        lock_payroll(&ctx, &t, &this_month).await,
+        StatusCode::CONFLICT,
+        "month_not_ended",
+    );
+    let (status, _) = get(&ctx, o, "/api/payroll/2026-13").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, locked) = lock_payroll(&ctx, &t, "2026-11").await;
+    assert_eq!(status, StatusCode::OK, "{locked}");
+    assert_eq!(locked["status"], "locked");
+    assert!(locked["lockedAt"].is_string() && locked["lockedByName"].is_string());
+    // Ảnh chụp trùng nháp từng dòng.
+    assert_eq!(locked["payslips"], draft["payslips"]);
+    assert_locked(lock_payroll(&ctx, &t, "2026-11").await, "11/2026");
+    let (_, issues) = get(&ctx, o, issues_path).await;
+    assert_eq!(issues["issues"], json!([]));
+
+    // Sửa công, đơn nghỉ, mức phạt sau khi chốt: được, có cờ cảnh báo, phiếu giữ nguyên.
+    let edit = format!("/api/attendances/{}", id_of(&late));
+    let starts: chrono::DateTime<chrono::Utc> = late["shiftStartsAt"].as_str().unwrap().parse().unwrap();
+    let (status, edited) = patch(
+        &ctx,
+        o,
+        &edit,
+        json!({ "checkInAt": iso(starts), "reason": "Chấm nhầm" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(
+        (&edited["payrollLocked"], &edited["workedMinutes"]),
+        (&json!(true), &json!(480))
+    );
+    let (_, list) = get(
+        &ctx,
+        o,
+        &format!("/api/shops/{shop}/attendances?from=2026-11-01&to=2026-12-01"),
+    )
+    .await;
+    assert!(list.as_array().unwrap().iter().all(|a| a["payrollLocked"] == true));
+    let (_, leaves) = get(&ctx, &an_token, "/api/leave-requests").await;
+    assert_eq!(leaves[0]["payrollLocked"], true);
+    let (_, sheet) = get(&ctx, &an_token, "/api/me/timesheet?month=2026-11").await;
+    assert_eq!(sheet["payrollLocked"], true);
+    let (_, sheet) = get(&ctx, &an_token, "/api/me/timesheet?month=2026-10").await;
+    assert_eq!(sheet["payrollLocked"], false);
+    let (_, log) = get(&ctx, o, "/api/audit-log?action=attendance.edit").await;
+    assert!(log["items"][0]["changes"].get("payrollLocked").is_none(), "{log}");
+    let (status, _) = patch(&ctx, o, "/api/tenant", json!({ "latePenaltyAmount": 1 })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        payroll_of(&ctx, &t, "2026-11").await["payslips"],
+        draft["payslips"],
+        "phiếu là ảnh chụp"
+    );
+
+    // Phiếu của tôi: chỉ của mình; khoản ứng không lộ người ghi.
+    let (_, mine) = get(&ctx, &an_token, "/api/me/payslips").await;
+    assert_eq!(mine.as_array().unwrap().len(), 1);
+    assert_eq!(
+        (&mine[0]["month"], &mine[0]["net"]),
+        (&json!("2026-11"), &json!(515_000))
+    );
+    assert!(mine[0].get("lines").is_none());
+    let (status, mine) = get(&ctx, &an_token, "/api/me/payslips/2026-11").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(&mine, slip);
+    let (_, his) = get(&ctx, &binh_token, "/api/me/payslips/2026-11").await;
+    assert_eq!(&his, slip_b);
+    let (status, _) = get(&ctx, o, "/api/me/payslips/2026-11").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "Chủ quán không có phiếu");
+    let (_, advances) = get(&ctx, &an_token, "/api/me/salary-advances").await;
+    assert_eq!(advances.as_array().unwrap().len(), 1);
+    assert_eq!(
+        (&advances[0]["amount"], &advances[0]["note"]),
+        (&json!(100_000), &json!("Tiền nhà"))
+    );
+    assert!(advances[0].get("createdByName").is_none());
+    let (_, advances) = get(&ctx, &binh_token, "/api/me/salary-advances").await;
+    assert_eq!(advances, json!([]));
+
+    // Đã trả: cách trả, ngày trả hợp lệ; trả hai lần → 409; đã trả thì không mở lại được.
+    for bad in [
+        json!({ "method": "card" }),
+        json!({ "method": "cash", "paidAt": ago(-60) }),
+        json!({ "method": "cash", "paidAt": "2026-10-01T00:00:00Z" }),
+        json!({ "method": "cash", "paidAt": "05/12/2026" }),
+    ] {
+        let (status, _) = post(&ctx, o, &paid, bad.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let transfer = json!({ "method": "transfer", "paidAt": "2026-12-05T03:00:00Z" });
+    let done = ok_post(&ctx, o, &paid, transfer).await;
+    assert_eq!(
+        (&done["paidMethod"], &done["net"]),
+        (&json!("transfer"), &json!(515_000))
+    );
+    assert!(done["paidByName"].is_string() && done["lines"].is_array());
+    assert_code(
+        post(&ctx, o, &paid, cash.clone()).await,
+        StatusCode::CONFLICT,
+        "already_paid",
+    );
+    assert_code(
+        post(&ctx, o, reopen, json!({})).await,
+        StatusCode::BAD_REQUEST,
+        "reason_required",
+    );
+    assert_code(
+        post(&ctx, o, reopen, reason.clone()).await,
+        StatusCode::CONFLICT,
+        "already_paid",
+    );
+    let (_, mine) = get(&ctx, &an_token, "/api/me/payslips/2026-11").await;
+    assert!(
+        mine["paidAt"].as_str().unwrap().starts_with("2026-12-05T03:00:00"),
+        "{mine}"
+    );
+    let owner_id = me_id(&ctx, o).await;
+    let (status, _) = post(
+        &ctx,
+        o,
+        &format!("/api/payroll/2026-11/payslips/{owner_id}/paid"),
+        cash.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_code(
+        owner_call(&ctx, &t, Method::DELETE, &paid, Some(json!({}))).await,
+        StatusCode::BAD_REQUEST,
+        "reason_required",
+    );
+    let (status, undone) = owner_call(&ctx, &t, Method::DELETE, &paid, Some(json!({ "reason": "Bấm nhầm" }))).await;
+    assert_eq!(status, StatusCode::OK, "{undone}");
+    assert!(undone["paidAt"].is_null() && undone["paidMethod"].is_null() && undone["paidByName"].is_null());
+    let (status, _) = owner_call(&ctx, &t, Method::DELETE, &paid, Some(json!({ "reason": "x" }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Mở lại → nháp tính theo dữ liệu mới (hết muộn, đủ 480 phút); phiếu biến mất với nhân viên; chốt lại ra số mới.
+    let reopened = ok_post(&ctx, o, reopen, reason).await;
+    assert_eq!(reopened["status"], "draft");
+    assert_eq!(reopened["reopenReason"], "Sửa công");
+    assert!(reopened["reopenedByName"].is_string() && reopened["lockedAt"].is_null());
+    let (_, mine) = get(&ctx, &an_token, "/api/me/payslips").await;
+    assert_eq!(mine, json!([]));
+    let (status, relocked) = lock_payroll(&ctx, &t, "2026-11").await;
+    assert_eq!(status, StatusCode::OK, "{relocked}");
+    assert_eq!(relocked["reopenReason"], "Sửa công");
+    let slip = find(&relocked["payslips"], "userId", &an);
+    // regular 960 phút = 400.000, không còn phạt muộn.
+    assert_eq!((&slip["gross"], &slip["deductions"]), (&json!(697_500), &json!(50_000)));
+    assert_eq!(slip["net"], 547_500);
+    let ids: Vec<&Value> = relocked["payslips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["userId"])
+        .collect();
+    assert_eq!(ids.len(), 3);
+
+    for (action, count) in [
+        ("payroll.lock", 2),
+        ("payroll.reopen", 1),
+        ("payroll.pay", 1),
+        ("payroll.unpay", 1),
+    ] {
+        assert_eq!(audit_count(&ctx, &t, action).await, count, "{action}");
+    }
+    let (_, log) = get(&ctx, o, "/api/audit-log?action=payroll.unpay").await;
+    assert_eq!(log["items"][0]["changes"]["reason"]["to"], "Bấm nhầm");
+    assert_eq!(log["items"][0]["targetLabel"], "nv-an · 11/2026");
+    let (_, log) = get(&ctx, o, "/api/audit-log?action=payroll.reopen").await;
+    assert_eq!(log["items"][0]["changes"]["reason"]["to"], "Sửa công");
+    assert_eq!(log["items"][0]["targetLabel"], "11/2026");
+
+    // Huỷ đơn phép sau khi chốt lại: ca trở lại, phiếu vẫn giữ.
+    assert_eq!(leave_shift["leaveRequestId"], Value::Null);
+    let cancel = format!("/api/leave-requests/{}/cancel", id_of(&leave));
+    let cancelled = ok_post(&ctx, o, &cancel, json!({ "note": "Huỷ" })).await;
+    assert_eq!(cancelled["payrollLocked"], true);
+    assert_eq!(payroll_of(&ctx, &t, "2026-11").await["payslips"], relocked["payslips"]);
+}
+
+/// Nợ ứng nối tháng và thứ tự chốt / mở lại (mục 8.4); người nghỉ việc, bị khoá (Q18); lượt mở, ngoài lịch chưa duyệt.
+#[tokio::test]
+async fn payroll_debt_chain_and_month_order() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let o = t.owner_token.as_str();
+    let shop = first_shop(&ctx, &t).await;
+    let (an, _) = create_staff(&ctx, o, "nv-an", vec![shop.clone()]).await;
+    let (quit, _) = create_staff(&ctx, o, "nghi", vec![shop.clone()]).await;
+    let (blocked, _) = create_staff(&ctx, o, "khoa", vec![shop.clone()]).await;
+    add_rate(&ctx, &t, &an, "monthly", 2_000_000, "2026-09-01").await;
+    let advance = json!({ "userId": an, "advancedOn": "2026-09-15", "amount": 2_500_000 });
+    let advance = ok_post(&ctx, o, "/api/salary-advances", advance).await;
+
+    let (_, issues) = get(&ctx, o, "/api/payroll/2026-09/issues").await;
+    assert_eq!(issue_kinds(&issues), [("carried_debt".to_owned(), json!(an))]);
+    assert_eq!(issues["issues"][0]["amount"], 500_000);
+    // Tháng 9 chưa chốt: tháng 10 chưa thấy nợ, có cảnh báo.
+    let october = payroll_of(&ctx, &t, "2026-10").await;
+    assert_eq!(october["payslips"][0]["advances"], 0);
+    let (_, issues) = get(&ctx, o, "/api/payroll/2026-10/issues").await;
+    assert_eq!(issue_kinds(&issues), [("previous_month_open".to_owned(), Value::Null)]);
+
+    let (status, september) = lock_payroll(&ctx, &t, "2026-09").await;
+    assert_eq!(status, StatusCode::OK, "{september}");
+    let slip = &september["payslips"][0];
+    assert_eq!((&slip["net"], &slip["carriedDebt"]), (&json!(0), &json!(500_000)));
+    let october = payroll_of(&ctx, &t, "2026-10").await;
+    let slip = &october["payslips"][0];
+    assert_eq!(line_sum(slip, "advance_debt"), -500_000);
+    assert_eq!((&slip["advances"], &slip["net"]), (&json!(500_000), &json!(1_500_000)));
+    let (_, issues) = get(&ctx, o, "/api/payroll/2026-10/issues").await;
+    assert_eq!(issues["issues"], json!([]));
+
+    // Tháng 10 đang chốt: không mở lại tháng 9, không chốt tháng 9 / mở nợ khác.
+    let (status, _) = lock_payroll(&ctx, &t, "2026-10").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(payroll_of(&ctx, &t, "2026-09").await["nextMonthLocked"], true);
+    let reason = json!({ "reason": "x" });
+    assert_locked(
+        post(&ctx, o, "/api/payroll/2026-09/reopen", reason.clone()).await,
+        "10/2026",
+    );
+    assert_locked(lock_payroll(&ctx, &t, "2026-08").await, "09/2026");
+    let void = format!("/api/salary-advances/{}/void", id_of(&advance));
+    assert_locked(post(&ctx, o, &void, reason.clone()).await, "09/2026");
+    // Mở từ tháng mới nhất về trước; huỷ khoản ứng → hết nợ.
+    for month in ["2026-10", "2026-09"] {
+        ok_post(&ctx, o, &format!("/api/payroll/{month}/reopen"), reason.clone()).await;
+    }
+    ok_post(&ctx, o, &void, reason.clone()).await;
+    for month in ["2026-09", "2026-10"] {
+        let (status, body) = lock_payroll(&ctx, &t, month).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let slip = &body["payslips"][0];
+        assert_eq!(
+            (&slip["net"], &slip["carriedDebt"], &slip["advances"]),
+            (&json!(2_000_000), &json!(0), &json!(0))
+        );
+    }
+
+    // Tháng 11: "nghi" nghỉ việc 15/11 không có công (có lương tháng) → không phiếu, có cảnh báo; có công → có phiếu,
+    // lương chia theo ngày; "khoa" bị khoá hôm nay nên tháng 11 vẫn là người đang làm.
+    for user in [&quit, &blocked] {
+        add_rate(&ctx, &t, user, "monthly", 3_000_000, "2026-11-01").await;
+    }
+    let (status, _) = patch(
+        &ctx,
+        o,
+        &format!("/api/employees/{quit}"),
+        json!({ "leftOn": "2026-11-15" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = patch(&ctx, o, &format!("/api/users/{blocked}"), json!({ "disabled": true })).await;
+    assert_eq!(status, StatusCode::OK);
+    let has = |body: &Value, user: &str| {
+        let slips = body["payslips"].as_array().unwrap();
+        slips.iter().any(|s| s["userId"] == user)
+    };
+    let november = payroll_of(&ctx, &t, "2026-11").await;
+    assert!(!has(&november, &quit) && has(&november, &blocked) && has(&november, &an));
+    let (_, issues) = get(&ctx, o, "/api/payroll/2026-11/issues").await;
+    assert_eq!(issue_kinds(&issues), [("payslip_skipped".to_owned(), json!(quit))]);
+    assert_eq!(issues["issues"][0]["amount"], 1_500_000);
+    worked_shift(&ctx, &t, &shop, &quit, "2026-11-02", Some((0, 0))).await;
+    let november = payroll_of(&ctx, &t, "2026-11").await;
+    assert_eq!(find(&november["payslips"], "userId", &quit)["gross"], 1_500_000);
+    // Tháng bị khoá trở đi: không công thì không có phiếu.
+    let next = business_today(&ctx, &t).await.format("%Y-%m").to_string();
+    assert!(!has(&payroll_of(&ctx, &t, &next).await, &blocked));
+
+    // Lượt còn mở và lượt ngoài lịch chưa duyệt của tháng 11.
+    let mut tx = db::tenant_tx(&ctx.pool, t.id).await.unwrap();
+    for (check_in, check_out) in [
+        ("2026-11-20T02:00:00Z", Some("2026-11-20T04:00:00Z")),
+        ("2026-11-21T02:00:00Z", None),
+    ] {
+        sqlx::query(
+            "INSERT INTO attendances (id, tenant_id, shop_id, user_id, check_in_at, check_out_at, unscheduled, \
+               created_by) VALUES ($1, $2, $3, $4, $5::timestamptz, $6::timestamptz, true, $4)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(t.id)
+        .bind(Uuid::parse_str(&shop).unwrap())
+        .bind(Uuid::parse_str(&an).unwrap())
+        .bind(check_in)
+        .bind(check_out)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let (_, issues) = get(&ctx, o, "/api/payroll/2026-11/issues").await;
+    assert_eq!(
+        issue_kinds(&issues),
+        [
+            ("unapproved_attendance".to_owned(), json!(an)),
+            ("open_attendance".to_owned(), json!(an))
+        ]
+    );
+    assert_eq!(issues["issues"][0]["date"], "2026-11-20");
+    assert!(issues["issues"][0]["shopName"].is_string());
+}
+
+#[tokio::test]
+async fn payroll_is_owner_only_and_isolated() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let b = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let manager = user_token(&ctx, &a, "ql1", "Manager", vec![&shop]).await;
+    let staff = user_token(&ctx, &a, "nv1", "Staff", vec![&shop]).await;
+    let staff_id = me_id(&ctx, &staff).await;
+    add_rate(&ctx, &a, &staff_id, "monthly", 5_000_000, "2026-11-01").await;
+    let (status, _) = lock_payroll(&ctx, &a, "2026-11").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let paid = format!("/api/payroll/2026-11/payslips/{staff_id}/paid");
+    let calls = [
+        (Method::GET, "/api/payroll/2026-11", None),
+        (Method::GET, "/api/payroll/2026-11/issues", None),
+        (
+            Method::POST,
+            "/api/payroll/2026-10/lock",
+            Some(json!({ "confirm": true })),
+        ),
+        (
+            Method::POST,
+            "/api/payroll/2026-11/reopen",
+            Some(json!({ "reason": "x" })),
+        ),
+        (Method::POST, paid.as_str(), Some(json!({ "method": "cash" }))),
+        (Method::DELETE, paid.as_str(), Some(json!({ "reason": "x" }))),
+    ];
+    for token in [&manager, &staff] {
+        for (method, path, body) in &calls {
+            let (status, _) = call(&ctx.app, method.clone(), path, Some(token), body.clone()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        }
+    }
+    // Quản lý không thấy phiếu của nhân viên qua đường "của tôi".
+    let (_, mine) = get(&ctx, &manager, "/api/me/payslips").await;
+    assert_eq!(mine, json!([]));
+    let (status, mine) = get(&ctx, &staff, "/api/me/payslips/2026-11").await;
+    assert_eq!((status, &mine["net"]), (StatusCode::OK, &json!(5_000_000)));
+
+    // Cửa hàng B: tháng vẫn nháp, không có phiếu / người của A, không trả / mở lại được phiếu của A.
+    let other = payroll_of(&ctx, &b, "2026-11").await;
+    assert_eq!((&other["status"], &other["payslips"]), (&json!("draft"), &json!([])));
+    let reopen = post(
+        &ctx,
+        &b.owner_token,
+        "/api/payroll/2026-11/reopen",
+        json!({ "reason": "x" }),
+    )
+    .await;
+    assert_code(reopen, StatusCode::CONFLICT, "payroll_not_locked");
+    let (status, _) = lock_payroll(&ctx, &b, "2026-11").await;
+    assert_eq!(status, StatusCode::OK);
+    for (method, body) in [
+        (Method::POST, json!({ "method": "cash" })),
+        (Method::DELETE, json!({ "reason": "x" })),
+    ] {
+        let (status, _) = owner_call(&ctx, &b, method, &paid, Some(body)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let (_, mine) = get(&ctx, &b.owner_token, "/api/me/payslips").await;
+    assert_eq!(mine, json!([]));
+    let mine = payroll_of(&ctx, &a, "2026-11").await;
+    assert_eq!(mine["payslips"].as_array().unwrap().len(), 1);
+    assert!(mine["payslips"][0]["paidAt"].is_null());
+}
+
+/// Chốt song song chỉ một lần thắng; đánh dấu đã trả song song với mở lại: không bao giờ mất phiếu đã trả.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn payroll_lock_reopen_and_pay_do_not_race() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let o = t.owner_token.as_str();
+    let (staff, _) = create_staff(&ctx, o, "nv1", vec![]).await;
+    add_rate(&ctx, &t, &staff, "monthly", 5_000_000, "2026-11-01").await;
+    let paid = format!("/api/payroll/2026-11/payslips/{staff}/paid");
+    let reason = json!({ "reason": "x" });
+
+    for _ in 0..4 {
+        let (first, second) = tokio::join!(lock_payroll(&ctx, &t, "2026-11"), lock_payroll(&ctx, &t, "2026-11"));
+        let (won, lost) = if first.0 == StatusCode::OK {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        assert_eq!(won.0, StatusCode::OK, "{}", won.1);
+        assert_locked(lost, "11/2026");
+        assert_eq!(won.1["payslips"].as_array().unwrap().len(), 1);
+
+        let (pay, reopen) = tokio::join!(
+            post(&ctx, o, &paid, json!({ "method": "cash" })),
+            post(&ctx, o, "/api/payroll/2026-11/reopen", reason.clone())
+        );
+        let now = payroll_of(&ctx, &t, "2026-11").await;
+        if pay.0 == StatusCode::OK {
+            assert_code(reopen, StatusCode::CONFLICT, "already_paid");
+            assert_eq!(now["status"], "locked");
+            assert!(now["payslips"][0]["paidAt"].is_string());
+            let (status, _) = owner_call(&ctx, &t, Method::DELETE, &paid, Some(reason.clone())).await;
+            assert_eq!(status, StatusCode::OK);
+            ok_post(&ctx, o, "/api/payroll/2026-11/reopen", reason.clone()).await;
+        } else {
+            assert_code(pay, StatusCode::CONFLICT, "payroll_not_locked");
+            assert_eq!(reopen.0, StatusCode::OK, "{}", reopen.1);
+            assert_eq!(now["status"], "draft");
+        }
+    }
+
+    // Mở lại đang chạy (giữ khoá): đánh dấu đã trả phải chờ, rồi thấy tháng không còn chốt.
+    let (status, _) = lock_payroll(&ctx, &t, "2026-11").await;
+    assert_eq!(status, StatusCode::OK);
+    let mut reopening = db::tenant_tx(&ctx.pool, t.id).await.unwrap();
+    sqlx::query("SELECT 1 FROM tenants WHERE id = app_tenant_id() FOR NO KEY UPDATE")
+        .execute(&mut *reopening)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM payslips")
+        .execute(&mut *reopening)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE payroll_runs SET status = 'reopened', reopened_at = now(), reopened_by = locked_by, \
+           reopen_reason = 'x'",
+    )
+    .execute(&mut *reopening)
+    .await
+    .unwrap();
+    let (app, token) = (ctx.app.clone(), t.owner_token.clone());
+    let mut pay = tokio::spawn(async move {
+        let body = json!({ "method": "cash" });
+        call(&app, Method::POST, &paid, Some(&token), Some(body)).await
+    });
+    let waited = tokio::time::timeout(std::time::Duration::from_millis(700), &mut pay).await;
+    assert!(waited.is_err(), "đánh dấu đã trả phải chờ thao tác mở lại");
+    reopening.commit().await.unwrap();
+    assert_code(pay.await.unwrap(), StatusCode::CONFLICT, "payroll_not_locked");
+}

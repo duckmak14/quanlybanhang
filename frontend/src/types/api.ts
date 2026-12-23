@@ -8,12 +8,16 @@ export type Page<T> = { items: T[]; total: number };
  * `code` trong JSON lỗi của backend (`{ status, message, code? }`); giao diện luôn hiện `message`.
  * `too_many_attempts`: sai mật khẩu quá nhiều lần (HTTP 429, header `Retry-After` tính bằng giây).
  * `payroll_locked` (409): dữ liệu thuộc tháng đã chốt lương. `reason_required` (400): thiếu lý do.
+ * `month_not_ended`, `payroll_not_locked`, `already_paid` (409): chốt / mở lại / đánh dấu đã trả sai trạng thái.
  */
 export type ApiErrorCode =
   | 'must_change_password'
   | 'tenant_inactive'
   | 'too_many_attempts'
   | 'payroll_locked'
+  | 'month_not_ended'
+  | 'payroll_not_locked'
+  | 'already_paid'
   | 'reason_required';
 
 export type ApiError = { status: number; message: string; code?: ApiErrorCode };
@@ -876,6 +880,8 @@ export type Attendance = {
   missingCheckOut: boolean;
   /** Lượt mở quá 16 giờ: không tự chấm ra được, Quản lý sửa tay. */
   checkOutLocked: boolean;
+  /** Thuộc tháng đã chốt lương: sửa vẫn được nhưng phiếu lương không đổi theo. Backend luôn trả. */
+  payrollLocked?: boolean;
 };
 
 /** Ca của tôi quanh hiện tại (GET /api/attendance/me). */
@@ -949,6 +955,8 @@ export type LeaveRequest = {
   createdAt: string;
   /** Người xem duyệt / từ chối được (không xét trạng thái). */
   canDecide: boolean;
+  /** Thuộc tháng đã chốt lương: sửa vẫn được nhưng phiếu lương không đổi theo. Backend luôn trả. */
+  payrollLocked?: boolean;
 };
 
 export type LeaveSummary = {
@@ -990,6 +998,8 @@ export type ShopTimesheet = {
   month: string;
   from: string;
   to: string;
+  /** Tháng đã chốt lương: sửa công vẫn được nhưng phiếu lương không đổi theo. */
+  payrollLocked: boolean;
   rows: TimesheetRow[];
 };
 
@@ -1008,6 +1018,8 @@ export type MyTimesheet = {
   month: string;
   from: string;
   to: string;
+  /** Tháng đã chốt lương: sửa công vẫn được nhưng phiếu lương không đổi theo. */
+  payrollLocked: boolean;
   row: TimesheetRow;
   /** Kể cả lượt đã huỷ. */
   attendances: Attendance[];
@@ -1400,3 +1412,118 @@ export type SalaryAdvance = Voidable & {
   amount: number;
   note: string | null;
 };
+
+// ----------------------------------------------------------------------
+// Lương: bảng lương tháng, chốt, đã trả (chỉ Chủ quán) và phiếu lương của tôi (docs/plans/payroll.md mục 9).
+
+export type PayslipLineKind =
+  | 'base'
+  | 'regular'
+  | 'overtime'
+  | 'paid_leave'
+  | 'allowance'
+  | 'day_deduction'
+  | 'late_penalty'
+  | 'absence_penalty'
+  | 'adjustment'
+  | 'advance_debt'
+  | 'advance';
+
+export type PayslipLine = {
+  kind: PayslipLineKind;
+  /** Nhãn tiếng Việt, hiện nguyên văn. */
+  label: string;
+  shopId: string | null;
+  shopName: string | null;
+  quantity: number | null;
+  unit: 'minute' | 'day' | 'time' | 'month' | null;
+  /** Đơn giá để hiển thị (đ / giờ, ngày, lần, tháng); tiền đúng là `amount`. `regular` có `rate` null: chỉ ghi giờ công, 0 đ. */
+  rate: number | null;
+  /** Có dấu: âm là khấu trừ / ứng. */
+  amount: number;
+};
+
+export type PaidMethod = 'cash' | 'transfer';
+
+export const PAID_METHOD_LABELS: Record<PaidMethod, string> = {
+  cash: 'Tiền mặt',
+  transfer: 'Chuyển khoản',
+};
+
+/** Phiếu không kèm dòng (GET /api/me/payslips). */
+export type PayslipSummary = {
+  /** `yyyy-mm`. */
+  month: string;
+  userId: string;
+  userName: string;
+  role: UserRole;
+  /** Kiểu lương cuối tháng; `null`: chưa có mức lương. */
+  payKind: PayKind | null;
+  /** Chưa có mức lương, hoặc có công rơi vào ngày chưa có mức. */
+  noRate: boolean;
+  workedMinutes: number;
+  overtimeMinutes: number;
+  gross: number;
+  /** Khấu trừ, không gồm ứng; số dương. */
+  deductions: number;
+  /** Ứng trong tháng + nợ ứng tháng trước. */
+  advances: number;
+  /** Ứng chưa trừ hết, chuyển sang tháng sau. */
+  carriedDebt: number;
+  net: number;
+  paidAt: string | null;
+  paidMethod: PaidMethod | null;
+  paidByName: string | null;
+};
+
+export type Payslip = PayslipSummary & { lines: PayslipLine[] };
+
+/** GET /api/payroll/{yyyy-mm}. */
+export type Payroll = {
+  month: string;
+  from: string;
+  to: string;
+  /** `draft`: tính lại mỗi lần đọc; `locked`: ảnh chụp lúc chốt. */
+  status: 'draft' | 'locked';
+  lockedAt: string | null;
+  lockedByName: string | null;
+  /** Lần mở lại gần nhất, giữ nguyên khi chốt lại. */
+  reopenedAt: string | null;
+  reopenedByName: string | null;
+  reopenReason: string | null;
+  /** Tháng đã kết thúc theo ngày kinh doanh: mới chốt được. */
+  monthEnded: boolean;
+  /** Tháng sau đang chốt: không chốt / mở lại được tháng này. */
+  nextMonthLocked: boolean;
+  payslips: Payslip[];
+};
+
+export type PayrollIssueKind =
+  | 'previous_month_open'
+  | 'open_attendance'
+  | 'unapproved_attendance'
+  | 'pending_leave'
+  | 'no_rate'
+  | 'carried_debt'
+  | 'missing_left_on'
+  | 'payslip_skipped';
+
+/** Vấn đề trước khi chốt: chỉ cảnh báo, không chặn. */
+export type PayrollIssue = {
+  kind: PayrollIssueKind;
+  /** `null` chỉ với `previous_month_open`. */
+  userId: string | null;
+  userName: string | null;
+  shopId: string | null;
+  shopName: string | null;
+  /** Ngày công / ngày bắt đầu đơn nghỉ. */
+  date: string | null;
+  /** `carried_debt`: nợ chuyển tháng sau; `payslip_skipped`: số tiền không được trả. */
+  amount: number | null;
+};
+
+/** Khoản ứng của tôi (GET /api/me/salary-advances), kể cả tháng chưa chốt và khoản đã huỷ. */
+export type MySalaryAdvance = Pick<
+  SalaryAdvance,
+  'id' | 'advancedOn' | 'amount' | 'note' | 'voidedAt' | 'voidReason'
+>;

@@ -265,4 +265,19 @@ export const endpoints = {
     advances: '/api/salary-advances',
     voidAdvance: (id: string) => `/api/salary-advances/${id}/void`,
   },
+  /** Bảng lương tháng (`yyyy-mm`, chỉ Chủ quán). */
+  payroll: {
+    details: (month: string) => `/api/payroll/${month}`,
+    issues: (month: string) => `/api/payroll/${month}/issues`,
+    lock: (month: string) => `/api/payroll/${month}/lock`,
+    reopen: (month: string) => `/api/payroll/${month}/reopen`,
+    /** POST: đã trả; DELETE: bỏ đánh dấu. */
+    paid: (month: string, userId: string) => `/api/payroll/${month}/payslips/${userId}/paid`,
+  },
+  /** Phiếu lương của tôi (mọi vai trò; phiếu chỉ của tháng đang chốt). */
+  myPay: {
+    payslips: '/api/me/payslips',
+    payslip: (month: string) => `/api/me/payslips/${month}`,
+    advances: '/api/me/salary-advances',
+  },
 };
