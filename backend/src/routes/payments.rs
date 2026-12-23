@@ -508,61 +508,84 @@ pub(crate) async fn settle(
     Ok(())
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VoidInput {
-    version: i32,
-    reason: Option<String>,
+// ----------------------------------------------------------------------
+// Hoàn tiền đơn đã trả: huỷ hoá đơn, trả lại món (`order_return.rs`).
+
+/// Thông báo lỗi riêng của từng thao tác khi đơn không phải đã trả trong hôm nay.
+pub(crate) struct PaidMessages {
+    pub open: &'static str,
+    pub merged: &'static str,
+    pub other_day: &'static str,
 }
 
-/// Huỷ hoá đơn đã trả (Q9, Q34): Quản lý trở lên, bắt buộc lý do, chỉ khi ngày làm việc của lúc trả là hôm nay.
-/// Mỗi khoản đã trả sinh một khoản hoàn cùng phương thức; hoàn tiền mặt cần ca đang mở và trừ vào ca đó.
-pub async fn void_order(
-    current: CurrentUser,
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-    Json(body): Json<VoidInput>,
-) -> AppResult<Json<OrderDto>> {
-    let reason = normalize_reason(body.reason.as_deref(), true)?;
-    let mut tx = db::tenant_tx(&state.pool, current.tenant_id).await?;
-    let order = head(&mut tx, id, true).await?;
-    let shop_name = require_shop(&mut tx, &current, order.shop_id, ShopAccess::Work).await?;
-    if !is_manager(&current) {
+/// Khoá đơn đã trả để hoàn tiền (Q9, Q34): Quản lý trở lên của quán, đơn `paid` đúng `version`, ngày làm việc của lúc
+/// trả là hôm nay. Trả (đơn, tên quán).
+pub(crate) async fn lock_paid(
+    tx: &mut Tx,
+    current: &CurrentUser,
+    id: Uuid,
+    version: i32,
+    messages: &PaidMessages,
+) -> AppResult<(OrderHead, String)> {
+    let order = head(tx, id, true).await?;
+    let shop_name = require_shop(tx, current, order.shop_id, ShopAccess::Work).await?;
+    if !is_manager(current) {
         return Err(AppError::Forbidden);
     }
     match order.status.as_str() {
         "paid" => {}
-        "open" => return Err(bad("Đơn chưa thanh toán: dùng huỷ đơn thay vì huỷ hoá đơn.")),
-        "merged" => {
-            return Err(AppError::Conflict(
-                "Đơn đã gộp vào đơn khác, không có hoá đơn để huỷ.".to_owned(),
-            ))
-        }
+        "open" => return Err(bad(messages.open)),
+        "merged" => return Err(AppError::Conflict(messages.merged.to_owned())),
         _ => return Err(AppError::Conflict("Đơn đã huỷ.".to_owned())),
     }
-    if order.version != body.version {
+    if order.version != version {
         return Err(AppError::Conflict(STALE.to_owned()));
     }
     let same_day: bool =
         sqlx::query_scalar("SELECT business_date(paid_at) = business_date(now()) FROM orders WHERE id = $1")
             .bind(id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?;
     if !same_day {
-        return Err(bad("Chỉ huỷ được hoá đơn trả trong ngày làm việc hôm nay."));
+        return Err(bad(messages.other_day));
     }
+    Ok((order, shop_name))
+}
 
-    let paid: Vec<(Uuid, String, i64)> = sqlx::query_as(
-        "SELECT id, method, amount FROM payments WHERE order_id = $1 AND kind = 'payment' ORDER BY created_at, id",
+/// Khoản đã trả kèm số tiền: phần chưa hoàn (`refundable`) hoặc số hoàn lần này (`insert_refunds`).
+#[derive(FromRow, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Refundable {
+    pub payment_id: Uuid,
+    pub method: String,
+    pub amount: i64,
+}
+
+/// Phần chưa hoàn của từng khoản đã trả, bỏ khoản đã hoàn hết. Gọi khi đang khoá đơn.
+pub(crate) async fn refundable(tx: &mut Tx, order_id: Uuid) -> AppResult<Vec<Refundable>> {
+    Ok(sqlx::query_as(
+        "SELECT x.payment_id, x.method, x.amount FROM ( \
+           SELECT p.id AS payment_id, p.method, p.created_at, (p.amount - COALESCE((SELECT SUM(r.amount) \
+             FROM payments r WHERE r.order_id = p.order_id AND r.refund_of = p.id), 0))::bigint AS amount \
+           FROM payments p WHERE p.order_id = $1 AND p.kind = 'payment') x \
+         WHERE x.amount > 0 ORDER BY x.created_at, x.payment_id",
     )
-    .bind(id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let shift_id = open_shift_id(&mut tx, order.shop_id, "FOR SHARE").await?;
-    if shift_id.is_none() && paid.iter().any(|(_, m, _)| m == "cash") {
+    .bind(order_id)
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
+/// Ghi các khoản hoàn, cùng phương thức với khoản đã trả. Hoàn tiền mặt cần ca đang mở và trừ vào ca đó.
+pub(crate) async fn insert_refunds(
+    tx: &mut Tx,
+    current: &CurrentUser,
+    order: &OrderHead,
+    refunds: &[Refundable],
+) -> AppResult<()> {
+    let shift_id = open_shift_id(tx, order.shop_id, "FOR SHARE").await?;
+    if shift_id.is_none() && refunds.iter().any(|r| r.method == "cash") {
         return Err(bad(NO_SHIFT));
     }
-    for (payment_id, method, amount) in &paid {
+    for r in refunds {
         sqlx::query(
             "INSERT INTO payments (id, tenant_id, shop_id, order_id, shift_id, kind, method, amount, refund_of, \
                created_by, created_at) \
@@ -571,16 +594,46 @@ pub async fn void_order(
         .bind(Uuid::new_v4())
         .bind(current.tenant_id)
         .bind(order.shop_id)
-        .bind(id)
+        .bind(order.id)
         .bind(shift_id)
-        .bind(method)
-        .bind(amount)
-        .bind(payment_id)
+        .bind(&r.method)
+        .bind(r.amount)
+        .bind(r.payment_id)
         .bind(current.id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     }
-    // Cộng lại kho đúng số đã trừ lúc thanh toán (Q19); đơn trả trước khi có kho thì không có gì để đảo.
+    Ok(())
+}
+
+const VOID_MESSAGES: PaidMessages = PaidMessages {
+    open: "Đơn chưa thanh toán: dùng huỷ đơn thay vì huỷ hoá đơn.",
+    merged: "Đơn đã gộp vào đơn khác, không có hoá đơn để huỷ.",
+    other_day: "Chỉ huỷ được hoá đơn trả trong ngày làm việc hôm nay.",
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoidInput {
+    version: i32,
+    reason: Option<String>,
+}
+
+/// Huỷ hoá đơn đã trả (Q9, Q34): Quản lý trở lên, bắt buộc lý do, chỉ khi ngày làm việc của lúc trả là hôm nay.
+/// Mỗi khoản đã trả sinh một khoản hoàn cùng phương thức đúng phần **chưa hoàn** (cả khoản, nếu đơn chưa từng trả lại
+/// món); hoàn tiền mặt cần ca đang mở và trừ vào ca đó.
+pub async fn void_order(
+    current: CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<VoidInput>,
+) -> AppResult<Json<OrderDto>> {
+    let reason = normalize_reason(body.reason.as_deref(), true)?;
+    let mut tx = db::tenant_tx(&state.pool, current.tenant_id).await?;
+    let (order, shop_name) = lock_paid(&mut tx, &current, id, body.version, &VOID_MESSAGES).await?;
+    let paid = refundable(&mut tx, id).await?;
+    insert_refunds(&mut tx, &current, &order, &paid).await?;
+    // Cộng lại kho đúng số đơn còn đang trừ (Q19); đơn trả trước khi có kho thì không có gì để đảo.
     stock::reverse_order(&mut tx, &current, id).await?;
     let total: i64 = sqlx::query_scalar(
         "UPDATE orders SET status = 'voided', cancel_reason = $2, version = version + 1, updated_at = now() \
@@ -592,7 +645,7 @@ pub async fn void_order(
     .await?;
     let refunds: Vec<_> = paid
         .iter()
-        .map(|(_, method, amount)| json!({ "method": method, "amount": amount }))
+        .map(|r| json!({ "method": r.method, "amount": r.amount }))
         .collect();
     let entry = order_entry(&current, "order.void", &order, &shop_name).changes(json!({
         "status": { "from": "paid", "to": "voided" },

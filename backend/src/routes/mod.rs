@@ -6,6 +6,7 @@ mod ingredients;
 mod kitchen;
 mod leave;
 mod menu;
+mod order_return;
 mod order_split;
 mod orders;
 mod pay_inputs;
@@ -90,6 +91,7 @@ fn api() -> Router<AppState> {
         .route("/orders/{id}/split", post(order_split::split))
         .route("/orders/{id}/split-preview", post(order_split::split_preview))
         .route("/orders/{id}/split-pay", post(order_split::split_pay))
+        .route("/orders/{id}/return", post(order_return::return_lines))
         // Thanh toán, ca thu ngân, in, lịch sử hoá đơn.
         .route("/shops/{id}/orders/history", get(payments::history))
         .route("/shops/{id}/shift", get(payments::current_shift))

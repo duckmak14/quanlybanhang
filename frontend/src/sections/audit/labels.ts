@@ -35,6 +35,7 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   'order.merge': 'Gộp bàn',
   'order.split': 'Tách / chuyển món',
   'order.split_pay': 'Trả riêng một phần',
+  'order.return': 'Trả lại món',
   'employee.update': 'Sửa hồ sơ nhân viên',
   'leave_allowance.update': 'Sửa phép năm',
   'shift_template.create': 'Tạo ca mẫu',
@@ -230,6 +231,9 @@ const FIELD_LABELS: Record<string, string> = {
   toTable: 'Sang bàn',
   items: 'Món',
   total: 'Tổng đơn (đ)',
+  restock: 'Cộng lại kho',
+  refunds: 'Khoản hoàn',
+  lineRefunds: 'Tiền hoàn từng món',
 };
 
 /** Trường trùng tên nhưng khác nghĩa theo hành động: hành động → trường → nhãn. */
@@ -264,7 +268,8 @@ export function summarizeAuditChanges(
     const text = THROTTLE_SCOPES[scope] ?? scope;
     return changes.ip ? `${text} (IP ${String(changes.ip)})` : text;
   }
-  const keys = Object.keys(changes);
+  // `lineRefunds` (id dòng + tiền hoàn) chỉ để báo cáo Thất thoát đọc lại.
+  const keys = Object.keys(changes).filter((key) => key !== 'lineRefunds');
   if (!keys.length) return '';
   return keys
     .map((key) => {

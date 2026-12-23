@@ -22,6 +22,20 @@ pub struct Delta {
     pub value: i64,
 }
 
+impl Delta {
+    /// Phần của `part` suất trong `whole` suất, làm tròn về 0 (phần dư ở lại); lấy hết thì trọn vẹn, không để lẻ.
+    pub fn portion(self, part: i32, whole: i32) -> Self {
+        if part >= whole {
+            return self;
+        }
+        let share = |v: i64| (i128::from(v) * i128::from(part) / i128::from(whole)) as i64;
+        Self {
+            quantity: share(self.quantity),
+            value: share(self.value),
+        }
+    }
+}
+
 /// `round(a × b / c)`, nửa xa số 0. `c > 0`.
 fn mul_div(a: i64, b: i64, c: i64) -> i64 {
     let n = a as i128 * b as i128;
@@ -332,6 +346,18 @@ mod tests {
             value: 500,
         });
         assert_eq!(s.last_cost_per_k, 0);
+    }
+
+    #[test]
+    fn portions_add_up() {
+        let d = |quantity, value| Delta { quantity, value };
+        // 3 suất, 100 đ: trả từng suất 33 + 33 + phần dư 34.
+        assert_eq!(d(-300, -100).portion(1, 3), d(-100, -33));
+        assert_eq!(d(-200, -67).portion(1, 2), d(-100, -33));
+        assert_eq!(d(-100, -34).portion(1, 1), d(-100, -34));
+        // Giá 0; giá trị 1 đ ở lại dòng gốc.
+        assert_eq!(d(-10, 0).portion(1, 2), d(-5, 0));
+        assert_eq!(d(-2, -1).portion(1, 2), d(-1, 0));
     }
 
     #[test]

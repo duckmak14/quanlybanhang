@@ -126,6 +126,8 @@ export const endpoints = {
     splitPreview: (id: string) => `/api/orders/${id}/split-preview`,
     splitPay: (id: string) => `/api/orders/${id}/split-pay`,
     pay: (id: string) => `/api/orders/${id}/pay`,
+    /** Trả lại món sau khi thanh toán (hoàn tiền một phần). */
+    returnItems: (id: string) => `/api/orders/${id}/return`,
     /** Huỷ hoá đơn đã trả (hoàn tiền). */
     void: (id: string) => `/api/orders/${id}/void`,
     prints: (id: string) => `/api/orders/${id}/prints`,

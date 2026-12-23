@@ -477,6 +477,12 @@ export type PaymentInput = {
   received?: number;
 };
 
+/** Một khoản hoàn khi trả lại món: trỏ khoản đã trả của đơn, hoàn cùng phương thức, không quá phần chưa hoàn. */
+export type RefundInput = {
+  paymentId: string;
+  amount: number;
+};
+
 /** Kết quả ghi một lần in hoá đơn. */
 export type ReceiptPrint = {
   receiptPrints: number;
@@ -1171,6 +1177,19 @@ export type ReportVoidedLine = ReportOrderRef &
     reason: string | null;
   };
 
+/** Món khách trả lại sau khi thanh toán (không nằm trong `voidedLines`). */
+export type ReportReturnedLine = ReportOrderRef &
+  ReportUserRef & {
+    itemName: string;
+    variantName: string;
+    quantity: number;
+    /** Tiền đã hoàn cho dòng này (đã trừ mọi giảm giá). */
+    amount: number;
+    /** `true`: món chưa làm, đã cộng lại kho; `false`: món đã làm. */
+    restock: boolean;
+    reason: string | null;
+  };
+
 export type ReportCancelledOrder = ReportOrderRef &
   ReportUserRef & {
     status: 'cancelled' | 'voided';
@@ -1212,6 +1231,8 @@ export type ReportLossByUser = {
   userName: string | null;
   voidedLines: number;
   voidedLinesAmount: number;
+  returnedLines: number;
+  returnedLinesAmount: number;
   cancelledOrders: number;
   cancelledAmount: number;
   discounts: number;
@@ -1223,6 +1244,7 @@ export type ReportLossByUser = {
 
 export type ReportLosses = {
   voidedLines: ReportVoidedLine[];
+  returnedLines: ReportReturnedLine[];
   cancelledOrders: ReportCancelledOrder[];
   discounts: ReportDiscount[];
   reprints: ReportReprint[];
@@ -1253,7 +1275,9 @@ export type FoodCostSummary = {
   wasteCost: number;
   /** Chênh lệch kiểm (dương = thiếu, âm = thừa). */
   countCost: number;
-  /** `theoreticalCost + wasteCost + countCost`. */
+  /** Giá vốn món đã làm bị khách trả lại sau khi thanh toán. */
+  returnedCost: number;
+  /** `theoreticalCost + wasteCost + countCost + returnedCost`. */
   actualCost: number;
   /** Tỷ lệ (0,1131 = 11,31 %) trên `costedRevenue`; `null` khi chưa có doanh thu có giá vốn. */
   theoreticalRatio: number | null;

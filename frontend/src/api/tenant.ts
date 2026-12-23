@@ -45,6 +45,7 @@ import type {
   LeaveStatus,
   MyTimesheet,
   StockReport,
+  RefundInput,
   ReportItems,
   RecipeTarget,
   DiscountKind,
@@ -555,7 +556,28 @@ export async function payOrder(id: string, version: number, payments: PaymentInp
   return res.data;
 }
 
-/** Huỷ hoá đơn đã trả trong ngày làm việc: Quản lý trở lên, bắt buộc lý do; hoàn theo đúng phương thức. */
+/**
+ * Trả lại món của hoá đơn đã trả trong ngày làm việc: Quản lý trở lên, bắt buộc lý do; hoá đơn vẫn `paid`.
+ * Tiền hoàn = `order.total − remaining.total` của `previewSplitOrder`; Σ `refunds` phải đúng bằng số đó (0 đ: rỗng).
+ * `restock: false` (món đã làm): không cộng lại kho. Trả hết mọi món → 400, dùng `voidPaidOrder`.
+ */
+export async function returnOrderItems(
+  id: string,
+  input: {
+    version: number;
+    lines: OrderLinePick[];
+    reason: string;
+    restock: boolean;
+    refunds: RefundInput[];
+  }
+) {
+  const res = await axios.post<Order>(endpoints.orders.returnItems(id), input);
+  return res.data;
+}
+
+/**
+ * Huỷ hoá đơn đã trả trong ngày làm việc: Quản lý trở lên, bắt buộc lý do; hoàn theo đúng phương thức phần chưa hoàn.
+ */
 export async function voidPaidOrder(id: string, version: number, reason: string) {
   const res = await axios.post<Order>(endpoints.orders.void(id), { version, reason });
   return res.data;

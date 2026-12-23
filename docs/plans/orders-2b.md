@@ -152,3 +152,66 @@ Báo cáo Thất thoát tìm **người giảm giá** qua nhật ký theo cặp 
 ### 8.5 Kiểm
 Migration chạy trên schema trống và trên DB có dữ liệu do bộ test cũ tạo. Chưa thử huỷ một hoá đơn được trả **trước** migration (phần
 code đó không đổi).
+
+## 9. Bàn giao T2 — backend trả lại món (23/12/2026)
+Code: `backend/src/routes/order_return.rs` (mới), `payments.rs` (`lock_paid`, `refundable`, `insert_refunds` dùng chung với huỷ hoá
+đơn), `routes/stock.rs` (`return_lines`, `reverse_order` theo số ròng), `reports.rs`, `reports_stock.rs`. Không migration, không dependency.
+
+### 9.1 API thật
+`POST /api/orders/{id}/return` → đơn sau khi trả lại (`OrderDto`, vẫn `paid`, `version` tăng):
+```jsonc
+{ "version": 5, "lines": [{ "lineId": "…", "quantity": 1 }], "reason": "Món nguội",
+  "restock": false,                                      // mặc định false = đã làm, không cộng lại kho
+  "refunds": [{ "paymentId": "…", "amount": 31500 }] }   // tiền hoàn 0 đ thì []
+```
+- Tiền hoàn = `order.total − remaining.total` của `split-preview` (**không** dùng `taken.total`: giảm theo % có thể lệch 1 đ).
+- Phần trả lại: dòng `status = "void"`, `returned = true`, `voidReason`, `voidedBy`, `voidedAt`. Trả một phần dòng thì sinh dòng mới, dòng gốc
+  giảm số lượng; trả cả dòng thì chính dòng đó đổi trạng thái. Dòng trả lại giữ giảm giá của món.
+- Còn hoàn được của một khoản = `amount` của khoản đó − Σ khoản `refund` có `refundOf` trỏ tới nó (có sẵn trong `payments` của đơn).
+
+| Mã | Khi nào |
+|---|---|
+| 400 | Thiếu lý do; đơn chưa trả; hoá đơn trả hôm trước; trả lại hết món (nhắc dùng huỷ hoá đơn, `split-preview` cũng báo vậy); chưa chọn / chọn trùng món, số lượng sai, món đã huỷ hoặc đã trả lại; khoản hoàn không thuộc đơn, trùng, ≤ 0, vượt phần chưa hoàn, tổng khác tiền hoàn; hoàn tiền mặt khi chưa mở ca |
+| 403 | Nhân viên |
+| 404 | Đơn / quán không có quyền, đơn cửa hàng khác, món không thuộc đơn |
+| 409 | `version` lệch, đơn đã huỷ / đã huỷ hoá đơn / đã gộp |
+
+Nhật ký `order.return`: `items`, `amount` (tiền hoàn), `total { from, to }`, `restock`, `refunds [{ method, amount }]`, `reason`, `lineRefunds
+[{ lineId, amount }]` (báo cáo Thất thoát đọc lại, không hiện ở dòng tóm tắt).
+Frontend: `returnOrderItems` (`api/tenant.ts`), `endpoints.orders.returnItems`, kiểu `RefundInput`.
+
+### 9.2 Kho
+Với mỗi (dòng, nguyên liệu) của phần trả lại, `N` = Σ `sale` + `sale_reversal` đang có của dòng, trả `q` trong `Q` suất còn lại:
+- Phần đảo = `N × q ÷ Q` (số lượng và giá trị, làm tròn về 0); `q = Q` thì lấy trọn `N` nên không để lẻ.
+- Ghi `sale_reversal` = −phần đảo trên dòng gốc. "Đã làm": ghi tiếp `sale` = phần đảo trên dòng `returned`; **không tính lại dòng tồn**,
+  vì đảo rồi ghi lại khi tồn ≤ 0 sẽ làm sai giá gần nhất. "Chưa làm": cộng lại tồn như khi huỷ hoá đơn.
+- Đơn trả trước khi có kho, món chưa có công thức: không ghi gì.
+- Huỷ hoá đơn: đảo đúng `N` ≠ 0 của từng cặp và hoàn phần chưa hoàn của từng khoản; khoản đã hoàn hết thì bỏ qua (tiền mặt đã hoàn hết thì
+  không cần ca). Đơn chưa từng trả lại món: `N` chính là biến động `sale`, kết quả như trước.
+
+### 9.3 Trường báo cáo mới (cho T4)
+- `losses.returnedLines`: `[{ orderId, orderCode, shopId, shopName, itemName, variantName, quantity, amount, restock, reason, userId, userName, at }]`.
+  `amount` = **tiền đã hoàn** của dòng (Σ = tiền hoàn), theo ngày trả lại; vẫn hiện khi hoá đơn sau đó bị huỷ (đơn huỷ chỉ tính phần còn lại,
+  không trùng). `voidedLines` nay chỉ là món huỷ lúc phục vụ.
+- `losses.byUser[]`: thêm `returnedLines`, `returnedLinesAmount`. Biểu đồ và `users` trong `losses-tab.tsx` cần cộng thêm số này.
+- `food-cost.summary.returnedCost`; `actualCost`, `actualRatio`, `actualGrossProfit` đã gồm. Thẻ "Thực tế − công thức" ở `cost-tabs.tsx` nay
+  = huỷ + kiểm kê + trả lại, và biểu đồ công thức → thực tế cần thêm cột này.
+- Đẳng thức có test: Σ thanh toán ròng = Σ món = Σ theo giờ = doanh thu; xuất bán ở báo cáo Kho = `theoreticalCost + partialCost +
+  returnedCost` (khi mọi biến động cùng kỳ).
+
+### 9.4 Người giảm giá sau khi gộp / tách (mục 8.4) — đã xử lý, không migration
+Đơn: tìm ngược `split_from`, lấy lần giảm gần nhất trước lúc tách. Món chuyển cả dòng: theo id dòng ở mọi đơn. Món bị tách một phần: theo dòng
+cùng gốc (`created_at`, món, người gọi) có cùng kiểu và lý do giảm. Còn để trống khi hai người giảm cùng kiểu, cùng lý do trước và sau khi tách
+(không đoán), hoặc dòng gốc đã bị xoá khi chưa gửi bếp.
+
+### 9.5 Điểm tự chốt
+1. Giá vốn trả lại tính theo số đã ghi, kể cả món thiếu giá một phần (giống phiếu huỷ hàng); không vào giá vốn từng món.
+2. Mỗi khoản đã trả chỉ xuất hiện một lần trong `refunds`.
+3. Phần còn lại sau khi tách / trả lại không bao giờ nhiều hơn đơn cũ: món giảm % cộng giảm cả đơn theo số tiền có thể lệch 1 đ do làm tròn,
+   khi đó giảm giá cả đơn được tăng 1 đ. Sửa trong `plan_split` nên áp cả cho tách / trả riêng của T1.
+4. Trả lại món không đổi `paidAt`, `closedBy`, số lần in; bếp tự hết thấy món trả lại.
+
+### 9.6 Kiểm
+Test ở `backend/tests/api.rs` (mục "Trả lại món"): ví dụ mục 3, 9 kiểu giảm giá × trả từng suất rồi huỷ hoá đơn, ca / ngày / trạng thái, tồn
+âm, huỷ hoá đơn không trả lại món, chạy song song, cách ly, người giảm giá. **Chưa thử**: hoá đơn tạo thật trước migration 2b (chỉ thử đơn
+có dữ liệu giống hệt), máy in / máy tại quầy, tải thật.

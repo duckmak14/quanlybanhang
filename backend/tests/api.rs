@@ -8981,3 +8981,928 @@ async fn merge_and_split_are_isolated() {
         tx.rollback().await.unwrap();
     }
 }
+
+// ----------------------------------------------------------------------
+// Trả lại món sau khi thanh toán (docs/plans/orders-2b.md, việc T2).
+
+/// Đơn tại chỗ không bàn (tự gửi bếp khi trả).
+async fn counter_order(ctx: &Ctx, token: &str, shop: &str, lines: Vec<Value>) -> Value {
+    let (status, order) = open_order(ctx, token, shop, json!({ "type": "dine_in", "lines": lines })).await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    order
+}
+
+/// Giảm giá dòng (`line`) hoặc cả đơn.
+async fn discounted(ctx: &Ctx, token: &str, order: &Value, line: Option<&Value>, kind: &str, value: i64) -> Value {
+    let body = json!({ "lineId": line.map(|l| l["id"].clone()), "kind": kind, "value": value, "reason": "Khách quen" });
+    ok_action(ctx, token, order, "discount", body).await
+}
+
+/// Khoản đã trả thứ `n` của đơn: `{ paymentId, amount }`.
+fn refund_of(order: &Value, n: usize, amount: i64) -> Value {
+    json!({ "paymentId": order["payments"][n]["id"], "amount": amount })
+}
+
+fn return_body(lines: Value, restock: bool, refunds: Vec<Value>) -> Value {
+    json!({ "lines": lines, "reason": "Món nguội", "restock": restock, "refunds": refunds })
+}
+
+/// Tiền hoàn theo xem trước: tổng đơn − phần còn lại.
+async fn refund_due(ctx: &Ctx, token: &str, order: &Value, lines: &Value) -> i64 {
+    let preview = ok_action(ctx, token, order, "split-preview", json!({ "lines": lines })).await;
+    order["total"].as_i64().unwrap() - preview["remaining"]["total"].as_i64().unwrap()
+}
+
+/// Σ đã trả − Σ đã hoàn.
+fn net_paid(order: &Value) -> i64 {
+    let sign = |p: &Value| if p["kind"] == "refund" { -1 } else { 1 };
+    let payments = order["payments"].as_array().unwrap();
+    payments.iter().map(|p| sign(p) * p["amount"].as_i64().unwrap()).sum()
+}
+
+fn refund_amounts(order: &Value) -> Vec<(&str, i64)> {
+    order["payments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["kind"] == "refund")
+        .map(|p| (p["method"].as_str().unwrap(), p["amount"].as_i64().unwrap()))
+        .collect()
+}
+
+/// Sổ kho của đơn: (loại, số lượng, giá trị) theo thứ tự ghi.
+async fn order_movements(ctx: &Ctx, t: &Tenant, order: &Value) -> Vec<(String, i64, i64)> {
+    let mut tx = db::tenant_tx(&ctx.pool, t.id).await.unwrap();
+    sqlx::query_as(
+        "SELECT kind, quantity_delta, value_delta FROM stock_movements WHERE order_id = $1::uuid ORDER BY created_at, id",
+    )
+    .bind(order["id"].as_str().unwrap())
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap()
+}
+
+/// Tồn = Σ sổ kho ở mọi dòng; sổ của đơn ròng 0 ở từng (dòng món, nguyên liệu) nếu `closed`.
+async fn assert_ledger(ctx: &Ctx, t: &Tenant, closed: &[&Value]) {
+    let mut tx = db::tenant_tx(&ctx.pool, t.id).await.unwrap();
+    let mismatched: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM shop_stock s CROSS JOIN LATERAL ( \
+           SELECT COALESCE(SUM(quantity_delta), 0)::bigint AS q, COALESCE(SUM(value_delta), 0)::bigint AS v \
+           FROM stock_movements m WHERE m.shop_id = s.shop_id AND m.ingredient_id = s.ingredient_id) t \
+         WHERE s.quantity <> t.q OR s.value <> t.v",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(mismatched, 0, "tồn lệch sổ");
+    for order in closed {
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM (SELECT 1 FROM stock_movements WHERE order_id = $1::uuid \
+             GROUP BY order_line_id, ingredient_id HAVING SUM(quantity_delta) <> 0 OR SUM(value_delta) <> 0) x",
+        )
+        .bind(order["id"].as_str().unwrap())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(left, 0, "kho của đơn đã huỷ chưa về 0");
+    }
+}
+
+async fn set_recipe(ctx: &Ctx, t: &Tenant, path: &str, lines: &[(&str, i64)]) {
+    let lines: Vec<Value> = lines
+        .iter()
+        .map(|(i, q)| json!({ "ingredientId": i, "quantity": q }))
+        .collect();
+    let path = format!("/api/{path}/recipe");
+    let (status, body) = owner_call(ctx, t, Method::PUT, &path, Some(json!({ "lines": lines }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// Mọi báo cáo của hôm nay khớp nhau; trả (tổng quan, thất thoát, food cost).
+async fn assert_reports_match(ctx: &Ctx, t: &Tenant, shop: &str) -> (Value, Value, Value) {
+    let today = business_today(ctx, t).await;
+    let q = format!("from={today}&to={today}&shopId={shop}");
+    let mut res = std::collections::HashMap::new();
+    for kind in [
+        "summary",
+        "timeline",
+        "channels",
+        "payments",
+        "items",
+        "losses",
+        "food-cost",
+        "stock",
+    ] {
+        let (status, body) = report(ctx, &t.owner_token, &format!("{kind}?{q}")).await;
+        assert_eq!(status, StatusCode::OK, "{kind}: {body}");
+        res.insert(kind, body);
+    }
+    let sum = |kind: &str, list: &str, key: &str| -> i64 {
+        let rows = res[kind][list].as_array().unwrap();
+        rows.iter().map(|r| r[key].as_i64().unwrap()).sum()
+    };
+    let revenue = res["summary"]["revenue"].as_i64().unwrap();
+    let int = |v: &Value| v.as_i64().unwrap();
+    assert_eq!(
+        int(&res["summary"]["grossSales"]) - int(&res["summary"]["discount"]),
+        revenue
+    );
+    assert_eq!(sum("timeline", "points", "revenue"), revenue);
+    assert_eq!(sum("channels", "rows", "revenue"), revenue);
+    assert_eq!(sum("payments", "rows", "net"), revenue);
+    assert_eq!(sum("items", "rows", "revenue"), revenue);
+    let fc = &res["food-cost"]["summary"];
+    assert_eq!(int(&fc["revenue"]), revenue);
+    assert_eq!(
+        int(&fc["theoreticalCost"]) + int(&fc["wasteCost"]) + int(&fc["countCost"]) + int(&fc["returnedCost"]),
+        int(&fc["actualCost"])
+    );
+    // Cột xuất bán của kho = giá vốn công thức + phần thiếu giá + món đã làm bị trả lại.
+    assert_eq!(
+        -int(&res["stock"]["totalValue"]["sale"]),
+        int(&fc["theoreticalCost"]) + int(&fc["partialCost"]) + int(&fc["returnedCost"])
+    );
+    let mut take = |k: &str| res.remove(k).unwrap();
+    (take("summary"), take("losses"), take("food-cost"))
+}
+
+#[tokio::test]
+async fn return_items_refunds_stock_and_reports() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let staff = user_token(&ctx, &a, "nv1", "Staff", vec![&shop]).await;
+    let manager = user_token(&ctx, &a, "ql1", "Manager", vec![&shop]).await;
+    let manager_id = me_id(&ctx, &manager).await;
+    let table = new_table(&ctx, &a, &shop, "Bàn 1").await;
+    let milk = new_ingredient(&ctx, &a, "Sữa", "ml").await;
+    let pearl = new_ingredient(&ctx, &a, "Trân châu", "g").await;
+    set_recipe(&ctx, &a, &format!("variants/{}", menu.m), &[(&milk, 100)]).await;
+    set_recipe(&ctx, &a, &format!("options/{}", menu.pearl), &[(&pearl, 30)]).await;
+    receive(&ctx, &manager, &shop, &milk, 1000, 33333).await;
+    receive(&ctx, &manager, &shop, &pearl, 1000, 20000).await;
+
+    // Ví dụ mục 3: 2 × 35.000 + 60.000, giảm cả đơn 13.000 → 117.000, trả tiền mặt 50.000 + chuyển khoản 67.000.
+    let lines = vec![
+        dish(&menu, &menu.m, Some(&menu.pearl), 2),
+        dish(&menu, &menu.m, None, 2),
+    ];
+    let order = table_order(&ctx, &staff, &shop, &table, lines).await;
+    let order = ok_action(&ctx, &staff, &order, "send", json!({})).await;
+    let order = discounted(&ctx, &manager, &order, None, "amount", 13000).await;
+    let tea = order["lines"][0].clone();
+    let rice = order["lines"][1].clone();
+    let one_tea = picks(&[(&tea, 1)]);
+    let (status, _) = shop_post(&ctx, &staff, &shop, "shift/open", json!({ "openingCash": 100000 })).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Đơn chưa trả.
+    let mut body = return_body(one_tea.clone(), false, vec![]);
+    body["version"] = order["version"].clone();
+    let (status, res) = order_action(&ctx, &manager, &order, "return", body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["message"].as_str().unwrap().contains("chưa thanh toán"));
+
+    let pay = json!({ "payments": [{ "method": "cash", "amount": 50000 }, { "method": "transfer", "amount": 67000 }] });
+    let paid = ok_action(&ctx, &staff, &order, "pay", pay).await;
+    let stock_paid = (
+        qty_value(&ctx, &a, &shop, &milk).await,
+        qty_value(&ctx, &a, &shop, &pearl).await,
+    );
+    assert_eq!((stock_paid.0 .0, stock_paid.1), (600, (940, 18800)));
+    assert_eq!(refund_due(&ctx, &manager, &paid, &one_tea).await, 31500);
+
+    // Sai quyền, `version`, lý do, món, khoản hoàn: không có gì thay đổi.
+    let other = pay_transfer(&ctx, &manager, &takeaway_order(&ctx, &manager, &shop, &menu).await).await;
+    let v = paid["version"].clone();
+    let ok_refund = || vec![refund_of(&paid, 0, 31500)];
+    let with = |key: &str, value: Value, mut body: Value| {
+        body[key] = value;
+        body
+    };
+    let good = with("version", v.clone(), return_body(one_tea.clone(), false, ok_refund()));
+    let refunds = |r: Value| with("refunds", r, good.clone());
+    for (token, body, expected, message) in [
+        (&staff, good.clone(), StatusCode::FORBIDDEN, ""),
+        (
+            &manager,
+            with("version", json!(1), good.clone()),
+            StatusCode::CONFLICT,
+            "máy khác",
+        ),
+        (
+            &manager,
+            with("reason", json!("  "), good.clone()),
+            StatusCode::BAD_REQUEST,
+            "lý do",
+        ),
+        (
+            &manager,
+            with("lines", json!([]), good.clone()),
+            StatusCode::BAD_REQUEST,
+            "Chưa chọn",
+        ),
+        (
+            &manager,
+            with("lines", picks(&[(&tea, 3)]), good.clone()),
+            StatusCode::BAD_REQUEST,
+            "Số lượng",
+        ),
+        (
+            &manager,
+            with("lines", picks(&[(&other["lines"][0], 1)]), good.clone()),
+            StatusCode::NOT_FOUND,
+            "món",
+        ),
+        (
+            &manager,
+            with("lines", picks(&[(&tea, 2), (&rice, 2)]), good.clone()),
+            StatusCode::BAD_REQUEST,
+            "huỷ hoá đơn",
+        ),
+        (&manager, refunds(json!([])), StatusCode::BAD_REQUEST, "phải bằng"),
+        (
+            &manager,
+            refunds(json!([refund_of(&paid, 0, 31499)])),
+            StatusCode::BAD_REQUEST,
+            "phải bằng",
+        ),
+        (
+            &manager,
+            refunds(json!([refund_of(&paid, 0, 50001)])),
+            StatusCode::BAD_REQUEST,
+            "vượt",
+        ),
+        (
+            &manager,
+            refunds(json!([refund_of(&paid, 0, 31000), refund_of(&paid, 0, 500)])),
+            StatusCode::BAD_REQUEST,
+            "trùng",
+        ),
+        // Khoản của đơn khác.
+        (
+            &manager,
+            refunds(json!([refund_of(&other, 0, 31500)])),
+            StatusCode::BAD_REQUEST,
+            "không thuộc",
+        ),
+    ] {
+        let (status, res) = order_action(&ctx, token, &paid, "return", body.clone()).await;
+        assert_eq!(status, expected, "{body}: {res}");
+        let text = res["message"].as_str().unwrap_or_default();
+        assert!(text.contains(message), "{message}: {res}");
+    }
+    assert_eq!(get_order(&ctx, &manager, &paid).await, paid);
+    assert_eq!(audit_count(&ctx, &a, "order.return").await, 0);
+    ok_action(&ctx, &manager, &other, "void", json!({ "reason": "x" })).await;
+    let stock_paid = (
+        qty_value(&ctx, &a, &shop, &milk).await,
+        qty_value(&ctx, &a, &shop, &pearl).await,
+    );
+
+    // Lần 1: trả 1 trà đã làm (`restock` mặc định), hoàn 31.500 tiền mặt; hoá đơn còn 85.500, tồn không đổi.
+    let mut body = return_body(one_tea.clone(), false, ok_refund());
+    body.as_object_mut().unwrap().remove("restock");
+    let r1 = ok_action(&ctx, &manager, &paid, "return", body).await;
+    assert_eq!((&r1["status"], &r1["total"]), (&json!("paid"), &json!(85500)));
+    assert_eq!(r1["paidAt"], paid["paidAt"]);
+    assert_eq!(r1["discountReason"], "Khách quen");
+    assert_eq!(r1["amountDue"], 0);
+    assert_eq!(refund_amounts(&r1), vec![("cash", 31500)]);
+    assert_eq!(net_paid(&r1), 85500);
+    let returned: Vec<&Value> = r1["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["returned"] == true)
+        .collect();
+    assert_eq!(returned.len(), 1);
+    assert_ne!(returned[0]["id"], tea["id"]);
+    assert_eq!(
+        (&returned[0]["status"], &returned[0]["quantity"]),
+        (&json!("void"), &json!(1))
+    );
+    assert_eq!(returned[0]["voidReason"], "Món nguội");
+    assert_eq!(returned[0]["voidedBy"], manager_id);
+    assert!(returned[0]["voidedAt"].is_string());
+    let kept = find(&r1["lines"], "id", tea["id"].as_str().unwrap());
+    assert_eq!((&kept["quantity"], &kept["returned"]), (&json!(1), &json!(false)));
+    assert_eq!(
+        (
+            qty_value(&ctx, &a, &shop, &milk).await,
+            qty_value(&ctx, &a, &shop, &pearl).await
+        ),
+        stock_paid
+    );
+    // Sổ: 3 `sale` lúc trả; mỗi nguyên liệu một `sale_reversal` + một `sale` bằng đúng nửa dòng (6.667 → 3.333).
+    let ledger = order_movements(&ctx, &a, &paid).await;
+    assert_eq!(ledger.len(), 7);
+    let mut extra = ledger[3..].to_vec();
+    extra.sort();
+    let m = |kind: &str, q, v| (kind.to_owned(), q, v);
+    assert_eq!(
+        extra,
+        vec![
+            m("sale", -100, -3333),
+            m("sale", -30, -600),
+            m("sale_reversal", 30, 600),
+            m("sale_reversal", 100, 3333),
+        ]
+    );
+    let (_, shift) = shop_get(&ctx, &manager, &shop, "shift").await;
+    assert_eq!(shift["expectedCash"], 100000 + 50000 - 31500);
+
+    let (summary, losses, fc) = assert_reports_match(&ctx, &a, &shop).await;
+    assert_eq!((&summary["revenue"], &summary["orders"]), (&json!(85500), &json!(1)));
+    assert_eq!(losses["voidedLines"], json!([]));
+    let row = &losses["returnedLines"][0];
+    assert_eq!(
+        (&row["amount"], &row["quantity"], &row["restock"]),
+        (&json!(31500), &json!(1), &json!(false))
+    );
+    assert_eq!(
+        (&row["userId"], &row["reason"]),
+        (&json!(manager_id), &json!("Món nguội"))
+    );
+    let user = find(&losses["byUser"], "userId", &manager_id);
+    assert_eq!(
+        (&user["returnedLines"], &user["returnedLinesAmount"]),
+        (&json!(1), &json!(31500))
+    );
+    assert_eq!(
+        (&user["voidedLines"], &user["voidedLinesAmount"]),
+        (&json!(0), &json!(0))
+    );
+    let s = &fc["summary"];
+    assert_eq!((&s["returnedCost"], &s["partialCost"]), (&json!(3933), &json!(0)));
+    // Bán ra: sữa 6.667 + 6.667 (hai dòng, mỗi dòng 200 ml) + trân châu 1.200 = 14.534.
+    assert_eq!(
+        (&s["theoreticalCost"], &s["actualCost"]),
+        (&json!(10601), &json!(14534))
+    );
+    assert_eq!(s["costedRevenue"], 85500);
+
+    // Khoản tiền mặt chỉ còn hoàn được 18.500.
+    let one_rice = picks(&[(&rice, 1)]);
+    let due = refund_due(&ctx, &manager, &r1, &one_rice).await;
+    let mut body = return_body(one_rice.clone(), true, vec![refund_of(&r1, 0, due)]);
+    body["version"] = r1["version"].clone();
+    let (status, res) = order_action(&ctx, &manager, &r1, "return", body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res["message"].as_str().unwrap().contains("18500"));
+
+    // Lần 2: trả nốt trà (cả dòng) và 1 cơm chưa làm, hoàn bằng hai cách; cộng lại kho.
+    let both = picks(&[(&tea, 1), (&rice, 1)]);
+    let due = refund_due(&ctx, &manager, &r1, &both).await;
+    let refunds = vec![refund_of(&r1, 0, 18500), refund_of(&r1, 1, due - 18500)];
+    let r2 = ok_action(&ctx, &manager, &r1, "return", return_body(both, true, refunds)).await;
+    assert_eq!(net_paid(&r2), r2["total"].as_i64().unwrap());
+    assert_eq!(find(&r2["lines"], "id", tea["id"].as_str().unwrap())["returned"], true);
+    assert_eq!(qty_value(&ctx, &a, &shop, &milk).await.0, stock_paid.0 .0 + 200);
+    assert_eq!(
+        qty_value(&ctx, &a, &shop, &pearl).await,
+        (stock_paid.1 .0 + 30, stock_paid.1 .1 + 600)
+    );
+    let (_, losses, fc) = assert_reports_match(&ctx, &a, &shop).await;
+    assert_eq!(losses["returnedLines"].as_array().unwrap().len(), 3);
+    let user = find(&losses["byUser"], "userId", &manager_id);
+    assert_eq!(user["returnedLinesAmount"], json!(31500 + due));
+    // Món chưa làm: không thêm giá vốn trả lại.
+    assert_eq!(fc["summary"]["returnedCost"], 3933);
+    let (_, k) = kitchen(&ctx, &staff, &shop, &menu.station).await;
+    assert_eq!(k["pending"][0]["lines"].as_array().unwrap().len(), 1);
+    // Món cuối cùng: chặn, nhắc huỷ hoá đơn; món đã trả lại không trả lần nữa.
+    for (lines, message) in [(one_rice, "huỷ hoá đơn"), (one_tea, "đã huỷ")] {
+        let mut body = return_body(lines, false, vec![]);
+        body["version"] = r2["version"].clone();
+        let (status, res) = order_action(&ctx, &manager, &r2, "return", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(res["message"].as_str().unwrap().contains(message), "{res}");
+    }
+
+    // Huỷ hoá đơn sau khi trả lại nhiều lần: khoản tiền mặt đã hoàn hết, chỉ hoàn phần chuyển khoản còn lại (không
+    // cần ca đang mở); tiền và kho về đúng 0.
+    let (status, _) = shop_post(&ctx, &staff, &shop, "shift/close", json!({ "countedCash": 100000 })).await;
+    assert_eq!(status, StatusCode::OK);
+    let left = r2["total"].as_i64().unwrap();
+    let voided = ok_action(&ctx, &manager, &r2, "void", json!({ "reason": "Khách bỏ" })).await;
+    assert_eq!(net_paid(&voided), 0);
+    assert_eq!(refund_amounts(&voided).last(), Some(&("transfer", left)));
+    assert_eq!(refund_amounts(&voided).len(), 4);
+    assert_eq!(qty_value(&ctx, &a, &shop, &milk).await, (1000, 33333));
+    assert_eq!(qty_value(&ctx, &a, &shop, &pearl).await, (1000, 20000));
+    assert_ledger(&ctx, &a, &[&paid]).await;
+    let (summary, losses, fc) = assert_reports_match(&ctx, &a, &shop).await;
+    assert_eq!(
+        (&summary["revenue"], &summary["voidedAmount"]),
+        (&json!(0), &json!(left + 30000))
+    );
+    assert_eq!(losses["returnedLines"].as_array().unwrap().len(), 3);
+    assert_eq!(fc["summary"]["returnedCost"], 0);
+
+    // Đơn đã huỷ hoá đơn.
+    let mut body = return_body(picks(&[(&rice, 1)]), false, vec![]);
+    body["version"] = voided["version"].clone();
+    let (status, _) = order_action(&ctx, &manager, &voided, "return", body).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(audit_count(&ctx, &a, "order.return").await, 2);
+}
+
+/// Mọi cách giảm giá: trả từng suất một rồi huỷ hoá đơn, tiền và kho luôn khớp và về đúng 0.
+#[tokio::test]
+async fn return_items_with_every_discount_kind() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let owner = a.owner_token.as_str();
+    let milk = new_ingredient(&ctx, &a, "Sữa", "ml").await;
+    let syrup = new_ingredient(&ctx, &a, "Siro", "ml").await;
+    let cup = new_ingredient(&ctx, &a, "Ly", "pcs").await;
+    // Sữa giá lẻ, siro 1 đ cho cả lô, ly chưa nhập (giá 0, tồn âm).
+    set_recipe(
+        &ctx,
+        &a,
+        &format!("variants/{}", menu.m),
+        &[(&milk, 7), (&syrup, 1), (&cup, 1)],
+    )
+    .await;
+    receive(&ctx, owner, &shop, &milk, 1000, 9973).await;
+    receive(&ctx, owner, &shop, &syrup, 1000, 1000).await;
+    let start = [
+        qty_value(&ctx, &a, &shop, &milk).await,
+        qty_value(&ctx, &a, &shop, &syrup).await,
+        (0, 0),
+    ];
+    let mut orders = Vec::new();
+    for (line_discount, order_discount) in [
+        (None, None),
+        (Some(("percent", 33)), None),
+        (Some(("amount", 10001)), None),
+        (None, Some(("percent", 7))),
+        (None, Some(("amount", 10001))),
+        (Some(("percent", 15)), Some(("amount", 7777))),
+        (Some(("amount", 999)), Some(("percent", 33))),
+        (Some(("percent", 100)), None),
+        (None, Some(("percent", 100))),
+    ] {
+        let lines = vec![dish(&menu, &menu.m, None, 3), dish(&menu, &menu.l, None, 1)];
+        let mut order = counter_order(&ctx, owner, &shop, lines).await;
+        let line = order["lines"][0].clone();
+        if let Some((kind, value)) = line_discount {
+            order = discounted(&ctx, owner, &order, Some(&line), kind, value).await;
+        }
+        if let Some((kind, value)) = order_discount {
+            order = discounted(&ctx, owner, &order, None, kind, value).await;
+        }
+        let total = order["total"].as_i64().unwrap();
+        let payments = if total > 0 {
+            json!([{ "method": "transfer", "amount": total }])
+        } else {
+            json!([])
+        };
+        order = ok_action(&ctx, owner, &order, "pay", json!({ "payments": payments })).await;
+        for restock in [false, true, false] {
+            let one = picks(&[(&line, 1)]);
+            let due = refund_due(&ctx, owner, &order, &one).await;
+            assert!(due >= 0);
+            // Hoàn 0 đ: không có khoản nào.
+            let refunds = if due > 0 {
+                vec![refund_of(&order, 0, due)]
+            } else {
+                vec![]
+            };
+            let before = qty_value(&ctx, &a, &shop, &milk).await;
+            let cup_before = qty_value(&ctx, &a, &shop, &cup).await;
+            order = ok_action(&ctx, owner, &order, "return", return_body(one, restock, refunds)).await;
+            assert_eq!(net_paid(&order), order["total"].as_i64().unwrap());
+            if restock {
+                assert_eq!(qty_value(&ctx, &a, &shop, &milk).await.0, before.0 + 7);
+                assert_eq!(qty_value(&ctx, &a, &shop, &cup).await, (cup_before.0 + 1, 0));
+            } else {
+                assert_eq!(qty_value(&ctx, &a, &shop, &milk).await, before);
+                assert_eq!(qty_value(&ctx, &a, &shop, &cup).await, cup_before);
+            }
+        }
+        orders.push(order);
+    }
+    assert_ledger(&ctx, &a, &[]).await;
+    let (_, losses, fc) = assert_reports_match(&ctx, &a, &shop).await;
+    // Món trả lại có ly giá 0: giá vốn đã ghi vẫn tính đủ; ly L không công thức chỉ là "chưa có giá vốn".
+    assert!(fc["summary"]["returnedCost"].as_i64().unwrap() > 0);
+    assert_eq!(fc["summary"]["partialCost"], 0);
+    let refunded: i64 = orders.iter().flat_map(refund_amounts).map(|(_, a)| a).sum();
+    assert_eq!(losses["byUser"][0]["returnedLinesAmount"], refunded);
+    for order in &orders {
+        let voided = ok_action(&ctx, owner, order, "void", json!({ "reason": "x" })).await;
+        assert_eq!(net_paid(&voided), 0);
+    }
+    for (ingredient, expected) in [&milk, &syrup, &cup].into_iter().zip(start) {
+        assert_eq!(qty_value(&ctx, &a, &shop, ingredient).await, expected);
+    }
+    assert_ledger(&ctx, &a, &orders.iter().collect::<Vec<_>>()).await;
+}
+
+#[tokio::test]
+async fn return_items_shift_day_and_status_rules() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let owner = a.owner_token.as_str();
+    let two = || vec![dish(&menu, &menu.m, None, 2)];
+    let send_return = |order: Value, refunds: Vec<Value>| {
+        let ctx = &ctx;
+        async move {
+            let mut body = return_body(picks(&[(&order["lines"][0], 1)]), false, refunds);
+            body["version"] = order["version"].clone();
+            order_action(ctx, owner, &order, "return", body).await
+        }
+    };
+
+    // Tiền mặt cần ca đang mở: chốt ca A rồi thì chặn; mở ca B thì trừ vào ca B, ca A không đổi.
+    let open = |cash: i64| shop_post(&ctx, owner, &shop, "shift/open", json!({ "openingCash": cash }));
+    assert_eq!(open(0).await.0, StatusCode::OK);
+    let order = counter_order(&ctx, owner, &shop, two()).await;
+    let pay = json!({ "payments": [{ "method": "cash", "amount": 40000 }, { "method": "transfer", "amount": 20000 }] });
+    let paid = ok_action(&ctx, owner, &order, "pay", pay).await;
+    let (status, closed) = shop_post(&ctx, owner, &shop, "shift/close", json!({ "countedCash": 40000 })).await;
+    assert_eq!((status, &closed["difference"]), (StatusCode::OK, &json!(0)));
+    let (status, res) = send_return(paid.clone(), vec![refund_of(&paid, 0, 30000)]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(res["message"].as_str().unwrap().contains("chưa mở ca"), "{res}");
+    assert_eq!(get_order(&ctx, owner, &paid).await, paid);
+    assert_eq!(open(50000).await.0, StatusCode::OK);
+    let mixed = vec![refund_of(&paid, 0, 25000), refund_of(&paid, 1, 5000)];
+    let (status, back) = send_return(paid.clone(), mixed).await;
+    assert_eq!(status, StatusCode::OK, "{back}");
+    let (_, shift) = shop_get(&ctx, owner, &shop, "shift").await;
+    assert_eq!(
+        (&shift["expectedCash"], &shift["cashRefund"], &shift["transferRefund"]),
+        (&json!(25000), &json!(25000), &json!(5000))
+    );
+    let today = business_today(&ctx, &a).await;
+    let (_, shifts) = shop_get(&ctx, owner, &shop, &format!("shifts?from={today}&to={today}")).await;
+    assert_eq!(
+        find(&shifts, "id", closed["id"].as_str().unwrap())["expectedCash"],
+        40000
+    );
+    let (status, closed) = shop_post(&ctx, owner, &shop, "shift/close", json!({ "countedCash": 25000 })).await;
+    assert_eq!((status, &closed["difference"]), (StatusCode::OK, &json!(0)));
+    // Chuyển khoản: không cần ca.
+    let paid = pay_transfer(&ctx, owner, &counter_order(&ctx, owner, &shop, two()).await).await;
+    let (status, res) = send_return(paid.clone(), vec![refund_of(&paid, 0, 30000)]).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+
+    // Hoá đơn trả hôm trước.
+    let paid = pay_transfer(&ctx, owner, &counter_order(&ctx, owner, &shop, two()).await).await;
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    sqlx::query("UPDATE orders SET paid_at = paid_at - interval '1 day' WHERE id = $1::uuid")
+        .bind(paid["id"].as_str().unwrap())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (status, res) = send_return(paid.clone(), vec![refund_of(&paid, 0, 30000)]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(res["message"].as_str().unwrap().contains("hôm nay"), "{res}");
+
+    // Đơn đã huỷ khi chưa trả, đơn đã gộp.
+    let cancelled = counter_order(&ctx, owner, &shop, two()).await;
+    let cancelled = ok_action(&ctx, owner, &cancelled, "cancel", json!({ "reason": "x" })).await;
+    assert_eq!(send_return(cancelled, vec![]).await.0, StatusCode::CONFLICT);
+    let from = counter_order(&ctx, owner, &shop, two()).await;
+    let to = counter_order(&ctx, owner, &shop, two()).await;
+    let merge = json!({ "fromOrderId": from["id"], "fromVersion": from["version"] });
+    ok_action(&ctx, owner, &to, "merge", merge).await;
+    let mut merged = get_order(&ctx, owner, &from).await;
+    merged["lines"] = from["lines"].clone();
+    let (status, res) = send_return(merged, vec![]).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(res["message"].as_str().unwrap().contains("đã gộp"), "{res}");
+
+    // Đơn trả riêng (T1): trả lại món ở đơn mới, đơn gốc không đổi.
+    let table = counter_order(&ctx, owner, &shop, vec![dish(&menu, &menu.m, None, 5)]).await;
+    let part = json!({ "lines": picks(&[(&table["lines"][0], 2)]), "expectedTotal": 60000,
+                       "payments": [{ "method": "transfer", "amount": 60000 }] });
+    let part = ok_action(&ctx, owner, &table, "split-pay", part).await;
+    let main = get_order(&ctx, owner, &table).await;
+    let (status, back) = send_return(part.clone(), vec![refund_of(&part, 0, 30000)]).await;
+    assert_eq!((status, &back["total"]), (StatusCode::OK, &json!(30000)), "{back}");
+    assert_eq!(back["splitFrom"], table["id"]);
+    assert_eq!(get_order(&ctx, owner, &table).await, main);
+}
+
+/// Tồn âm: trả lại món đã làm không đổi tồn, giá trị lẫn giá gần nhất (lần xuất sau vẫn đúng giá).
+#[tokio::test]
+async fn return_items_with_negative_stock_keeps_last_cost() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let owner = a.owner_token.as_str();
+    let milk = new_ingredient(&ctx, &a, "Sữa", "ml").await;
+    set_recipe(&ctx, &a, &format!("variants/{}", menu.m), &[(&milk, 100)]).await;
+    receive(&ctx, owner, &shop, &milk, 100, 3000).await;
+    let paid = counter_order(&ctx, owner, &shop, vec![dish(&menu, &menu.m, None, 3)]).await;
+    let paid = pay_transfer(&ctx, owner, &paid).await;
+    assert_eq!(qty_value(&ctx, &a, &shop, &milk).await, (-200, -6000));
+    // Nhập chưa đủ bù âm, giá lô 50 đ/ml: giá gần nhất thành 50 đ.
+    receive(&ctx, owner, &shop, &milk, 150, 7500).await;
+    let before = stock_of(&ctx, owner, &shop, &milk).await;
+    assert_eq!(
+        (&before["quantity"], &before["avgCostPerK"]),
+        (&json!(-50), &json!(50000))
+    );
+    let one = picks(&[(&paid["lines"][0], 1)]);
+    let refund = vec![refund_of(&paid, 0, 30000)];
+    let back = ok_action(&ctx, owner, &paid, "return", return_body(one, false, refund)).await;
+    let after = stock_of(&ctx, owner, &shop, &milk).await;
+    for key in ["quantity", "value", "avgCostPerK"] {
+        assert_eq!(after[key], before[key], "{key}");
+    }
+    // Chưa làm: cộng lại đúng giá trị đã trừ (100 ml = 3.000 đ).
+    let one = picks(&[(&paid["lines"][0], 1)]);
+    let refund = vec![refund_of(&back, 0, 30000)];
+    ok_action(&ctx, owner, &back, "return", return_body(one, true, refund)).await;
+    let last = qty_value(&ctx, &a, &shop, &milk).await;
+    assert_eq!(last.0, 50);
+    assert_eq!(last.1, before["value"].as_i64().unwrap() + 3000);
+    assert_ledger(&ctx, &a, &[]).await;
+}
+
+/// Hoá đơn chưa từng trả lại món: huỷ hoá đơn như trước 2b — mỗi khoản một khoản hoàn cả số tiền, mỗi `sale` một
+/// `sale_reversal` ngược dấu. Đơn trả trước khi có kho: không đụng sổ, vẫn trả lại món được.
+#[tokio::test]
+async fn void_without_returns_is_unchanged() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let owner = a.owner_token.as_str();
+    // Trả trước khi có công thức / kho.
+    let old = counter_order(&ctx, owner, &shop, vec![dish(&menu, &menu.m, None, 3)]).await;
+    let old = pay_transfer(&ctx, owner, &old).await;
+
+    let milk = new_ingredient(&ctx, &a, "Sữa", "ml").await;
+    let pearl = new_ingredient(&ctx, &a, "Trân châu", "g").await;
+    set_recipe(&ctx, &a, &format!("variants/{}", menu.m), &[(&milk, 100)]).await;
+    set_recipe(
+        &ctx,
+        &a,
+        &format!("options/{}", menu.pearl),
+        &[(&pearl, 30), (&milk, 10)],
+    )
+    .await;
+    receive(&ctx, owner, &shop, &milk, 1000, 33333).await;
+    let one = picks(&[(&old["lines"][0], 1)]);
+    let refund = vec![refund_of(&old, 0, 30000)];
+    let old = ok_action(&ctx, owner, &old, "return", return_body(one, true, refund)).await;
+    let old = ok_action(&ctx, owner, &old, "void", json!({ "reason": "x" })).await;
+    assert_eq!(refund_amounts(&old), vec![("transfer", 30000), ("transfer", 60000)]);
+    assert_eq!(order_movements(&ctx, &a, &old).await, vec![]);
+
+    // Đơn trả bình thường: dữ liệu giống hệt đơn trước migration 2b (`returned = false`, không có đơn gốc).
+    let (status, _) = shop_post(&ctx, owner, &shop, "shift/open", json!({ "openingCash": 0 })).await;
+    assert_eq!(status, StatusCode::OK);
+    let lines = vec![
+        dish(&menu, &menu.m, Some(&menu.pearl), 3),
+        dish(&menu, &menu.m, None, 1),
+    ];
+    let order = counter_order(&ctx, owner, &shop, lines).await;
+    let pay =
+        json!({ "payments": [{ "method": "cash", "amount": 35000 }, { "method": "transfer", "amount": 100000 }] });
+    let paid = ok_action(&ctx, owner, &order, "pay", pay).await;
+    let sales = order_movements(&ctx, &a, &paid).await;
+    assert_eq!(sales.len(), 3);
+    let voided = ok_action(&ctx, owner, &paid, "void", json!({ "reason": "Nhầm bàn" })).await;
+    assert_eq!(
+        (&voided["status"], &voided["total"]),
+        (&json!("voided"), &json!(135000))
+    );
+    assert_eq!(refund_amounts(&voided), vec![("cash", 35000), ("transfer", 100000)]);
+    for (n, p) in voided["payments"].as_array().unwrap()[2..].iter().enumerate() {
+        assert_eq!(p["refundOf"], voided["payments"][n]["id"]);
+        assert!(p["shiftId"].is_string());
+    }
+    let mut undo = order_movements(&ctx, &a, &paid).await.split_off(3);
+    let mut expected: Vec<_> = sales
+        .iter()
+        .map(|(_, q, v)| ("sale_reversal".to_owned(), -q, -v))
+        .collect();
+    undo.sort();
+    expected.sort();
+    assert_eq!(undo, expected);
+    assert_eq!(qty_value(&ctx, &a, &shop, &milk).await, (1000, 33333));
+    assert_ledger(&ctx, &a, &[&paid]).await;
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    let changes: Value =
+        sqlx::query_scalar("SELECT changes FROM audit_log WHERE action = 'order.void' AND target_id = $1")
+            .bind(paid["id"].as_str().unwrap())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(
+        changes,
+        json!({ "status": { "from": "paid", "to": "voided" }, "total": 135000, "reason": "Nhầm bàn",
+                "refunds": [{ "method": "cash", "amount": 35000 }, { "method": "transfer", "amount": 100000 }] })
+    );
+}
+
+/// Hai máy cùng trả lại món (hoặc một máy huỷ hoá đơn) một lúc: chỉ một được, không hoàn vượt; nhiều đơn song song
+/// không treo và sổ kho vẫn khớp.
+#[tokio::test]
+async fn concurrent_returns_never_refund_twice() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let milk = new_ingredient(&ctx, &a, "Sữa", "ml").await;
+    let tea = new_ingredient(&ctx, &a, "Trà", "g").await;
+    set_recipe(&ctx, &a, &format!("variants/{}", menu.m), &[(&tea, 5), (&milk, 100)]).await;
+    receive(&ctx, &a.owner_token, &shop, &milk, 10000, 333333).await;
+    receive(&ctx, &a.owner_token, &shop, &tea, 1000, 50000).await;
+    let mut set = tokio::task::JoinSet::new();
+    let mut paid = Vec::new();
+    for n in 0..6 {
+        let order = counter_order(&ctx, &a.owner_token, &shop, vec![dish(&menu, &menu.m, None, 2)]).await;
+        let order = pay_transfer(&ctx, &a.owner_token, &order).await;
+        let one = picks(&[(&order["lines"][0], 1)]);
+        for second in [false, true] {
+            let mut body = return_body(one.clone(), second, vec![refund_of(&order, 0, 30000)]);
+            let mut action = "return";
+            if second && n % 2 == 1 {
+                (action, body) = ("void", json!({ "reason": "x" }));
+            }
+            body["version"] = order["version"].clone();
+            let path = format!("/api/orders/{}/{action}", order["id"].as_str().unwrap());
+            let (app, token) = (ctx.app.clone(), a.owner_token.clone());
+            set.spawn(async move { (n, call(&app, Method::POST, &path, Some(&token), Some(body)).await) });
+        }
+        paid.push(order);
+    }
+    let mut statuses = vec![Vec::new(); 6];
+    let run = async {
+        while let Some(res) = set.join_next().await {
+            let (n, (status, _)) = res.unwrap();
+            statuses[n].push(status.as_u16());
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), run)
+        .await
+        .expect("bị treo");
+    for (order, mut s) in paid.iter().zip(statuses) {
+        s.sort();
+        assert_eq!(s, vec![200, 409]);
+        let now = get_order(&ctx, &a.owner_token, order).await;
+        let expected = if now["status"] == "voided" { 0 } else { 30000 };
+        assert_eq!(net_paid(&now), expected);
+    }
+    assert_ledger(&ctx, &a, &[]).await;
+    assert_reports_match(&ctx, &a, &shop).await;
+}
+
+#[tokio::test]
+async fn returns_are_isolated() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let b = new_tenant(&ctx).await;
+    let mut seeded = Vec::new();
+    for t in [&a, &b] {
+        let shop = first_shop(&ctx, t).await;
+        let menu = seed_order_menu(&ctx, t).await;
+        let order = counter_order(&ctx, &t.owner_token, &shop, vec![dish(&menu, &menu.m, None, 2)]).await;
+        seeded.push((pay_transfer(&ctx, &t.owner_token, &order).await, shop, menu));
+    }
+    let ((order_a, shop_a, _), (order_b, shop_b, menu_b)) = (&seeded[0], &seeded[1]);
+    let bt = b.owner_token.as_str();
+    let one = |o: &Value| picks(&[(&o["lines"][0], 1)]);
+    let version = order_a["version"].clone();
+    for (order, lines, refund, expected) in [
+        // Đơn của A; món của A trong đơn của B; khoản tiền của A trong đơn của B.
+        (
+            order_a,
+            one(order_a),
+            refund_of(order_a, 0, 30000),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            order_b,
+            one(order_a),
+            refund_of(order_b, 0, 30000),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            order_b,
+            one(order_b),
+            refund_of(order_a, 0, 30000),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let mut body = return_body(lines, false, vec![refund]);
+        body["version"] = version.clone();
+        let (status, res) = order_action(&ctx, bt, order, "return", body).await;
+        assert_eq!(status, expected, "{res}");
+    }
+    assert_eq!(&get_order(&ctx, &a.owner_token, order_a).await, order_a);
+    assert_eq!(&get_order(&ctx, bt, order_b).await, order_b);
+
+    // Quản lý quán khác trong cùng cửa hàng.
+    let shop2 = new_shop(&ctx, &b, "Quán 2").await;
+    let other = user_token(&ctx, &b, "ql2", "Manager", vec![&shop2]).await;
+    let mut body = return_body(one(order_b), false, vec![refund_of(order_b, 0, 30000)]);
+    body["version"] = version;
+    let (status, _) = order_action(&ctx, &other, order_b, "return", body.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // B trả lại món: báo cáo của A không có gì.
+    let (status, res) = order_action(&ctx, bt, order_b, "return", body).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    let (_, losses, _) = assert_reports_match(&ctx, &b, shop_b).await;
+    assert_eq!(losses["returnedLines"].as_array().unwrap().len(), 1);
+    let (summary, losses, _) = assert_reports_match(&ctx, &a, shop_a).await;
+    assert_eq!(
+        (&summary["revenue"], &losses["returnedLines"]),
+        (&json!(60000), &json!([]))
+    );
+
+    // Món huỷ lúc phục vụ vẫn ở "món huỷ", không lẫn với món trả lại.
+    let order = counter_order(&ctx, bt, shop_b, vec![dish(menu_b, &menu_b.m, None, 2)]).await;
+    let order = ok_action(&ctx, bt, &order, "send", json!({})).await;
+    let path = format!("lines/{}/void", order["lines"][0]["id"].as_str().unwrap());
+    ok_action(&ctx, bt, &order, &path, json!({ "reason": "Đổ", "quantity": 1 })).await;
+    let (_, losses, _) = assert_reports_match(&ctx, &b, shop_b).await;
+    assert_eq!(losses["voidedLines"].as_array().unwrap().len(), 1);
+    assert_eq!(losses["returnedLines"].as_array().unwrap().len(), 1);
+}
+
+/// Báo cáo Thất thoát tìm được người giảm giá sau khi món / đơn đã giảm bị gộp, tách, trả riêng.
+#[tokio::test]
+async fn discount_user_survives_merge_and_split() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let owner = a.owner_token.as_str();
+    let m1 = user_token(&ctx, &a, "ql1", "Manager", vec![&shop]).await;
+    let m2 = user_token(&ctx, &a, "ql2", "Manager", vec![&shop]).await;
+    let (id1, id2) = (me_id(&ctx, &m1).await, me_id(&ctx, &m2).await);
+    let lines = |n: i64| vec![dish(&menu, &menu.m, None, n), dish(&menu, &menu.l, None, 1)];
+    let open = |n: i64| counter_order(&ctx, owner, &shop, lines(n));
+    let merge = |from: &Value| json!({ "fromOrderId": from["id"], "fromVersion": from["version"] });
+
+    // 1. ql1 giảm món ở đơn X, X gộp vào Y; ql2 giảm món khác của Y sau đó.
+    let (x, y) = (open(1).await, open(1).await);
+    let x = discounted(&ctx, &m1, &x, Some(&x["lines"][0]), "amount", 1000).await;
+    let y_line = y["lines"][0].clone();
+    let y = ok_action(&ctx, owner, &y, "merge", merge(&x)).await;
+    let own = find(&y["lines"], "id", y_line["id"].as_str().unwrap()).clone();
+    let y = discounted(&ctx, &m2, &y, Some(&own), "amount", 2000).await;
+    pay_transfer(&ctx, owner, &y).await;
+
+    // 2. ql1 giảm dòng 3 suất rồi tách 1 suất trả riêng (dòng mới); ql2 giảm lại phần còn ở đơn gốc với lý do khác.
+    let z = open(3).await;
+    let z = discounted(&ctx, &m1, &z, Some(&z["lines"][0]), "amount", 3000).await;
+    let split = json!({ "lines": picks(&[(&z["lines"][0], 1)]), "expectedTotal": 29000,
+                        "payments": [{ "method": "transfer", "amount": 29000 }] });
+    let part = ok_action(&ctx, owner, &z, "split-pay", split).await;
+    let z = get_order(&ctx, owner, &z).await;
+    let body = json!({ "lineId": z["lines"][0]["id"], "kind": "amount", "value": 4000, "reason": "Lý do khác" });
+    let z = ok_action(&ctx, &m2, &z, "discount", body).await;
+    pay_transfer(&ctx, owner, &z).await;
+
+    // 3. ql1 giảm cả đơn, trả riêng một phần, rồi ql2 đặt lại giảm giá đơn gốc.
+    let w = open(2).await;
+    let w = discounted(&ctx, &m1, &w, None, "percent", 10).await;
+    let split = json!({ "lines": picks(&[(&w["lines"][0], 1)]), "expectedTotal": 27000,
+                        "payments": [{ "method": "transfer", "amount": 27000 }] });
+    let w_part = ok_action(&ctx, owner, &w, "split-pay", split).await;
+    let w = get_order(&ctx, owner, &w).await;
+    let w = discounted(&ctx, &m2, &w, None, "percent", 20).await;
+    pay_transfer(&ctx, owner, &w).await;
+
+    // 4. Hai người giảm cùng kiểu, cùng lý do, trước và sau khi tách: không đoán, để trống phần tách ra.
+    let u = open(3).await;
+    let u = discounted(&ctx, &m1, &u, Some(&u["lines"][0]), "amount", 3000).await;
+    let split = json!({ "lines": picks(&[(&u["lines"][0], 1)]), "expectedTotal": 29000,
+                        "payments": [{ "method": "transfer", "amount": 29000 }] });
+    let u_part = ok_action(&ctx, owner, &u, "split-pay", split).await;
+    let u = get_order(&ctx, owner, &u).await;
+    let u = discounted(&ctx, &m2, &u, Some(&u["lines"][0]), "amount", 5000).await;
+    pay_transfer(&ctx, owner, &u).await;
+
+    let (_, losses, _) = assert_reports_match(&ctx, &a, &shop).await;
+    let who = |order: &Value, amount: i64| -> Value {
+        let rows = losses["discounts"].as_array().unwrap();
+        let row = rows
+            .iter()
+            .find(|r| r["orderId"] == order["id"] && r["amount"] == amount)
+            .unwrap_or_else(|| panic!("thiếu giảm giá {amount}: {rows:?}"));
+        assert_eq!(row["userName"].is_null(), row["userId"].is_null());
+        row["userId"].clone()
+    };
+    assert_eq!((who(&y, 1000), who(&y, 2000)), (json!(id1), json!(id2)));
+    assert_eq!((who(&part, 1000), who(&z, 4000)), (json!(id1), json!(id2)));
+    assert_eq!((who(&w_part, 3000), who(&w, 14000)), (json!(id1), json!(id2)));
+    assert_eq!((who(&u_part, 1000), who(&u, 5000)), (Value::Null, json!(id2)));
+}

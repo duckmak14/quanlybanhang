@@ -246,7 +246,7 @@ pub struct StockFlow {
     pub opening: QtyValue,
     pub receipt: QtyValue,
     pub transfer_in: QtyValue,
-    /// `sale` + `sale_reversal` (huỷ hoá đơn cộng lại).
+    /// `sale` + `sale_reversal` (huỷ hoá đơn, trả lại món cộng lại).
     pub sale: QtyValue,
     pub waste: QtyValue,
     pub count: QtyValue,
@@ -410,6 +410,9 @@ pub struct FoodCostSummary {
     pub theoretical_cost: i64,
     pub waste_cost: i64,
     pub count_cost: i64,
+    /// Giá vốn món đã làm bị khách trả lại sau khi thanh toán (kể cả món thiếu giá một phần, như huỷ hàng).
+    pub returned_cost: i64,
+    /// `theoretical_cost + waste_cost + count_cost + returned_cost`.
     pub actual_cost: i64,
     pub theoretical_ratio: Option<f64>,
     pub actual_ratio: Option<f64>,
@@ -435,11 +438,23 @@ pub fn food_cost_summary(items: &[FoodCostItem], waste_delta: i64, count_delta: 
         theoretical_cost,
         waste_cost,
         count_cost,
+        returned_cost: 0,
         actual_cost,
         theoretical_ratio: cost_ratio(theoretical_cost, costed_revenue),
         actual_ratio: cost_ratio(actual_cost, costed_revenue),
         gross_profit: revenue - theoretical_cost,
         actual_gross_profit: revenue - actual_cost,
+    }
+}
+
+impl FoodCostSummary {
+    /// Cộng giá vốn món đã làm bị trả lại vào giá vốn thực tế (Q15 của docs/plans/orders-2b.md).
+    pub fn with_returned_cost(mut self, cost: i64) -> Self {
+        self.returned_cost += cost;
+        self.actual_cost += cost;
+        self.actual_ratio = cost_ratio(self.actual_cost, self.costed_revenue);
+        self.actual_gross_profit -= cost;
+        self
     }
 }
 
@@ -587,6 +602,14 @@ mod stock_tests {
         assert_eq!(s.theoretical_ratio, Some(0.1));
         // Lãi gộp: phần chưa có / thiếu giá vốn tính giá vốn 0 đ.
         assert_eq!(s.gross_profit, 87000);
+    }
+
+    #[test]
+    fn returned_cost_only_raises_actual() {
+        let s = food_cost_summary(&food_cost_items(&[line(1, 1, 30000, 3000)]), -1000, 0).with_returned_cost(3000);
+        assert_eq!((s.theoretical_cost, s.returned_cost, s.actual_cost), (3000, 3000, 7000));
+        assert_eq!((s.theoretical_ratio, s.actual_ratio), (Some(0.1), Some(0.2333)));
+        assert_eq!((s.gross_profit, s.actual_gross_profit), (27000, 23000));
     }
 
     #[test]

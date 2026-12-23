@@ -305,7 +305,7 @@ pub struct PaymentRow {
     /// Số khoản trả.
     pub payments: i64,
     pub paid: i64,
-    /// Hoàn tiền do huỷ hoá đơn (của đơn trả trong kỳ).
+    /// Hoàn tiền do huỷ hoá đơn / trả lại món (của đơn trả trong kỳ).
     pub refunded: i64,
     /// `paid − refunded`; Σ ba phương thức = doanh thu.
     pub net: i64,
@@ -493,6 +493,27 @@ pub struct VoidedLineRow {
     pub at: DateTime<Utc>,
 }
 
+/// Món khách trả lại sau khi đã thanh toán (docs/plans/orders-2b.md, Q15).
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct ReturnedLineRow {
+    pub order_id: Uuid,
+    pub order_code: String,
+    pub shop_id: Uuid,
+    pub shop_name: String,
+    pub item_name: String,
+    pub variant_name: String,
+    pub quantity: i32,
+    /// Tiền đã hoàn cho dòng này (đã trừ giảm giá món và phần giảm cả đơn); Σ các dòng = tiền hoàn.
+    pub amount: i64,
+    /// `true`: món chưa làm, đã cộng lại kho; `false`: món đã làm, mất nguyên liệu.
+    pub restock: bool,
+    pub reason: Option<String>,
+    pub user_id: Option<Uuid>,
+    pub user_name: Option<String>,
+    pub at: DateTime<Utc>,
+}
+
 #[derive(Serialize, FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct CancelledOrderRow {
@@ -524,8 +545,12 @@ pub struct DiscountRow {
     pub value: i64,
     pub amount: i64,
     pub reason: Option<String>,
-    /// Người đặt giảm giá (theo nhật ký `order.discount` gần nhất); không rõ → `null`.
+    #[serde(skip)]
+    pub line_id: Option<Uuid>,
+    /// Người đặt giảm giá (theo nhật ký, xem `fill_discount_users`); không rõ → `null`.
+    #[sqlx(default)]
     pub user_id: Option<Uuid>,
+    #[sqlx(default)]
     pub user_name: Option<String>,
     /// Lúc đơn được trả.
     pub at: DateTime<Utc>,
@@ -570,6 +595,8 @@ pub struct LossByUser {
     pub user_name: Option<String>,
     pub voided_lines: i64,
     pub voided_lines_amount: i64,
+    pub returned_lines: i64,
+    pub returned_lines_amount: i64,
     pub cancelled_orders: i64,
     pub cancelled_amount: i64,
     pub discounts: i64,
@@ -583,8 +610,10 @@ pub struct LossByUser {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LossesDto {
-    /// Món đã gửi / xong bị huỷ (theo ngày kinh doanh lúc huỷ).
+    /// Món đã gửi / xong bị huỷ khi chưa thanh toán (theo ngày kinh doanh lúc huỷ).
     pub voided_lines: Vec<VoidedLineRow>,
+    /// Món khách trả lại sau khi thanh toán (theo ngày kinh doanh lúc trả lại), kể cả khi hoá đơn sau đó bị huỷ.
+    pub returned_lines: Vec<ReturnedLineRow>,
     /// Đơn huỷ (ngày lúc huỷ) và hoá đơn huỷ (ngày lúc trả).
     pub cancelled_orders: Vec<CancelledOrderRow>,
     /// Giảm giá của đơn trả trong kỳ.
@@ -595,6 +624,79 @@ pub struct LossesDto {
     pub shifts: Vec<ShiftRow>,
     /// Tổng theo người làm; xếp theo tên.
     pub by_user: Vec<LossByUser>,
+}
+
+/// Điền người giảm giá theo nhật ký `order.discount`, kể cả khi món / đơn bị gộp, tách sau khi giảm.
+/// - Dòng: lần giảm gần nhất của chính dòng đó, ở bất kỳ đơn nào (gộp / chuyển cả dòng giữ nguyên id). Dòng tách ra có
+///   id mới nhưng giữ `created_at` (`order_split::move_line`), người gọi, lý do giảm: lấy người đã giảm dòng cùng gốc
+///   với cùng kiểu và lý do; nhiều hơn một người khớp thì để trống, không đoán.
+/// - Đơn: lần giảm gần nhất của đơn, hoặc của đơn gốc (`split_from`) trước lúc tách.
+async fn fill_discount_users(tx: &mut Tx, rows: &mut [DiscountRow]) -> AppResult<()> {
+    let lines: Vec<Uuid> = rows.iter().filter_map(|r| r.line_id).collect();
+    let orders: Vec<Uuid> = rows
+        .iter()
+        .filter(|r| r.line_id.is_none())
+        .map(|r| r.order_id)
+        .collect();
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut found: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "WITH l AS ( \
+           SELECT id, created_at, item_id, created_by, discount_kind, discount_value, discount_reason \
+           FROM order_lines WHERE id = ANY($1) \
+         ), a AS MATERIALIZED ( \
+           SELECT id, at, actor_id, changes, changes -> 'target' ->> 'lineId' AS line_id FROM audit_log \
+           WHERE action = 'order.discount' AND target_type = 'order' AND at >= (SELECT MIN(created_at) FROM l) \
+         ), own AS ( \
+           SELECT DISTINCT ON (l.id) l.id, a.actor_id FROM l JOIN a ON a.line_id = l.id::text \
+           ORDER BY l.id, a.at DESC, a.id DESC \
+         ) \
+         SELECT id, actor_id FROM own \
+         UNION ALL \
+         SELECT l.id, MIN(a.actor_id::text)::uuid \
+         FROM l JOIN order_lines s ON s.created_at = l.created_at AND s.item_id = l.item_id \
+             AND s.created_by = l.created_by AND s.id <> l.id \
+           JOIN a ON a.line_id = s.id::text AND a.changes ->> 'reason' = l.discount_reason \
+             AND a.changes -> 'discount' -> 'to' ->> 'kind' = l.discount_kind \
+             AND (l.discount_kind = 'amount' \
+               OR a.changes -> 'discount' -> 'to' ->> 'value' = l.discount_value::text) \
+         WHERE l.id NOT IN (SELECT id FROM own) \
+         GROUP BY l.id HAVING COUNT(DISTINCT a.actor_id) = 1",
+    )
+    .bind(&lines)
+    .fetch_all(&mut **tx)
+    .await?;
+    let by_order: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "WITH RECURSIVE c AS ( \
+           SELECT id AS root, id, split_from, created_at, 'infinity'::timestamptz AS until \
+           FROM orders WHERE id = ANY($1) \
+           UNION ALL \
+           SELECT c.root, o.id, o.split_from, o.created_at, c.created_at FROM c JOIN orders o ON o.id = c.split_from \
+         ) \
+         SELECT DISTINCT ON (c.root) c.root, a.actor_id \
+         FROM c JOIN audit_log a ON a.target_type = 'order' AND a.target_id = c.id::text AND a.at <= c.until \
+         WHERE a.action = 'order.discount' AND a.changes -> 'target' = '\"order\"'::jsonb \
+         ORDER BY c.root, a.at DESC, a.id DESC",
+    )
+    .bind(&orders)
+    .fetch_all(&mut **tx)
+    .await?;
+    // Id dòng và id đơn đều là UUID ngẫu nhiên nên dùng chung một bảng tra.
+    found.extend(by_order);
+    let actors: HashMap<Uuid, Uuid> = found.into_iter().filter_map(|(id, a)| Some((id, a?))).collect();
+    let user_ids: Vec<Uuid> = actors.values().copied().collect();
+    let names: HashMap<Uuid, String> = sqlx::query_as("SELECT id, display_name FROM users WHERE id = ANY($1)")
+        .bind(&user_ids)
+        .fetch_all(&mut **tx)
+        .await?
+        .into_iter()
+        .collect();
+    for row in rows {
+        row.user_id = actors.get(&row.line_id.unwrap_or(row.order_id)).copied();
+        row.user_name = row.user_id.and_then(|id| names.get(&id).cloned());
+    }
+    Ok(())
 }
 
 pub async fn losses(
@@ -612,7 +714,30 @@ pub async fn losses(
            u.display_name AS user_name, l.voided_at AS at \
          FROM order_lines l JOIN orders o ON o.id = l.order_id JOIN shops s ON s.id = o.shop_id \
          LEFT JOIN users u ON u.id = l.voided_by \
-         WHERE o.shop_id = ANY($1) AND l.status = 'void' AND business_date(l.voided_at) BETWEEN $2 AND $3 \
+         WHERE o.shop_id = ANY($1) AND l.status = 'void' AND NOT l.returned \
+           AND business_date(l.voided_at) BETWEEN $2 AND $3 \
+         ORDER BY l.voided_at, l.id",
+    )
+    .bind(ids)
+    .bind(from)
+    .bind(to)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    // Tiền hoàn từng dòng và "cộng lại kho" lấy từ nhật ký `order.return` (`order_return.rs`).
+    let returned_lines: Vec<ReturnedLineRow> = sqlx::query_as(
+        "SELECT o.id AS order_id, o.code AS order_code, s.id AS shop_id, s.name AS shop_name, l.item_name, \
+           l.variant_name, l.quantity, COALESCE(a.amount, l.line_total) AS amount, \
+           COALESCE(a.restock, false) AS restock, l.void_reason AS reason, l.voided_by AS user_id, \
+           u.display_name AS user_name, l.voided_at AS at \
+         FROM order_lines l JOIN orders o ON o.id = l.order_id JOIN shops s ON s.id = o.shop_id \
+         LEFT JOIN users u ON u.id = l.voided_by \
+         LEFT JOIN LATERAL ( \
+           SELECT (e ->> 'amount')::bigint AS amount, (a.changes ->> 'restock')::boolean AS restock \
+           FROM audit_log a CROSS JOIN LATERAL jsonb_array_elements(a.changes -> 'lineRefunds') e \
+           WHERE a.action = 'order.return' AND a.target_type = 'order' AND a.target_id = o.id::text \
+             AND e ->> 'lineId' = l.id::text LIMIT 1) a ON true \
+         WHERE o.shop_id = ANY($1) AND l.returned AND business_date(l.voided_at) BETWEEN $2 AND $3 \
          ORDER BY l.voided_at, l.id",
     )
     .bind(ids)
@@ -647,28 +772,18 @@ pub async fn losses(
     .fetch_all(&mut *tx)
     .await?;
 
-    let discounts: Vec<DiscountRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let mut discounts: Vec<DiscountRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT * FROM ( \
            SELECT o.id AS order_id, o.code AS order_code, s.id AS shop_id, s.name AS shop_name, 'line' AS target, \
              l.item_name || ' (' || l.variant_name || ')' AS item_name, l.discount_kind AS kind, \
-             l.discount_value AS value, l.discount_amount AS amount, l.discount_reason AS reason, \
-             a.actor_id AS user_id, u.display_name AS user_name, o.paid_at AS at, l.created_at AS sort_at \
+             l.discount_value AS value, l.discount_amount AS amount, l.discount_reason AS reason, l.id AS line_id, \
+             o.paid_at AS at, l.created_at AS sort_at \
            FROM orders o JOIN shops s ON s.id = o.shop_id JOIN order_lines l ON l.order_id = o.id \
-           LEFT JOIN LATERAL ( \
-             SELECT a.actor_id FROM audit_log a WHERE a.action = 'order.discount' AND a.target_type = 'order' \
-               AND a.target_id = o.id::text AND a.changes -> 'target' ->> 'lineId' = l.id::text \
-             ORDER BY a.at DESC, a.id DESC LIMIT 1) a ON true \
-           LEFT JOIN users u ON u.id = a.actor_id \
            WHERE {PAID_IN_PERIOD} AND l.status <> 'void' AND l.discount_amount > 0 \
            UNION ALL \
            SELECT o.id, o.code, s.id, s.name, 'order', NULL, o.discount_kind, o.discount_value, o.discount_amount, \
-             o.discount_reason, a.actor_id, u.display_name, o.paid_at, o.paid_at \
+             o.discount_reason, NULL, o.paid_at, o.paid_at \
            FROM orders o JOIN shops s ON s.id = o.shop_id \
-           LEFT JOIN LATERAL ( \
-             SELECT a.actor_id FROM audit_log a WHERE a.action = 'order.discount' AND a.target_type = 'order' \
-               AND a.target_id = o.id::text AND a.changes -> 'target' = '\"order\"'::jsonb \
-             ORDER BY a.at DESC, a.id DESC LIMIT 1) a ON true \
-           LEFT JOIN users u ON u.id = a.actor_id \
            WHERE {PAID_IN_PERIOD} AND o.discount_amount > 0 \
          ) d ORDER BY at, order_id, target, sort_at"
     )))
@@ -677,6 +792,7 @@ pub async fn losses(
     .bind(to)
     .fetch_all(&mut *tx)
     .await?;
+    fill_discount_users(&mut tx, &mut discounts).await?;
 
     let reprints: Vec<ReprintRow> = sqlx::query_as(
         "SELECT o.id AS order_id, o.code AS order_code, s.id AS shop_id, s.name AS shop_name, \
@@ -709,9 +825,17 @@ pub async fn losses(
     .await?;
     tx.commit().await?;
 
-    let by_user = losses_by_user(&voided_lines, &cancelled_orders, &discounts, &reprints, &shifts);
+    let by_user = losses_by_user(
+        &voided_lines,
+        &returned_lines,
+        &cancelled_orders,
+        &discounts,
+        &reprints,
+        &shifts,
+    );
     Ok(Json(LossesDto {
         voided_lines,
+        returned_lines,
         cancelled_orders,
         discounts,
         reprints,
@@ -738,6 +862,7 @@ fn user_entry<'a>(
 /// Tổng chống thất thoát theo người làm; người không rõ (`userId = null`) xếp cuối.
 fn losses_by_user(
     voided_lines: &[VoidedLineRow],
+    returned_lines: &[ReturnedLineRow],
     cancelled_orders: &[CancelledOrderRow],
     discounts: &[DiscountRow],
     reprints: &[ReprintRow],
@@ -748,6 +873,11 @@ fn losses_by_user(
         let u = user_entry(&mut users, r.user_id, &r.user_name);
         u.voided_lines += 1;
         u.voided_lines_amount += r.amount;
+    }
+    for r in returned_lines {
+        let u = user_entry(&mut users, r.user_id, &r.user_name);
+        u.returned_lines += 1;
+        u.returned_lines_amount += r.amount;
     }
     for r in cancelled_orders {
         let u = user_entry(&mut users, r.user_id, &r.user_name);

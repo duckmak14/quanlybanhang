@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 const DINE_IN_ONLY: &str = "Chỉ gộp / chuyển món giữa các đơn tại chỗ.";
+const RETURN_ALL: &str = "Khách trả lại hết món: dùng huỷ hoá đơn thay vì trả lại món.";
 const HAS_DISCOUNT: &str = "Đơn đang giảm giá cả đơn: bỏ giảm giá trước, Quản lý đặt lại sau khi gộp / chuyển món.";
 
 // ----------------------------------------------------------------------
@@ -58,6 +59,8 @@ pub(crate) struct SplitLine {
 pub(crate) struct PlannedLine {
     pub line_id: Uuid,
     pub quantity: i32,
+    /// Số lượng của dòng trước khi tách.
+    pub of: i32,
     /// `None`: lấy cả dòng (giữ nguyên dòng). `Some((phần tách, phần còn lại))`: chia dòng.
     pub parts: Option<(pricing::LinePart, pricing::LinePart)>,
 }
@@ -126,6 +129,7 @@ pub(crate) fn plan_split(lines: &[SplitLine], picks: &[LinePick], discount: Opti
         planned.push(PlannedLine {
             line_id: l.id,
             quantity,
+            of: l.quantity,
             parts,
         });
     }
@@ -134,13 +138,21 @@ pub(crate) fn plan_split(lines: &[SplitLine], picks: &[LinePick], discount: Opti
     }
     let before = pricing::order_amounts(&before, discount);
     let taken_subtotal = pricing::order_amounts(&taken, None).subtotal;
-    let (taken_discount, rest_discount) = pricing::split_order_discount(discount, before.subtotal, taken_subtotal);
+    let (taken_discount, mut rest_discount) = pricing::split_order_discount(discount, before.subtotal, taken_subtotal);
+    let mut rest_amounts = pricing::order_amounts(&rest, rest_discount);
+    // Giảm dòng theo % làm tròn ở từng phần nên hai phần có thể cộng lại nhiều hơn dòng cũ 1 đ. Khi đó đơn giảm giá theo
+    // số tiền có thể còn lại nhiều hơn tổng cũ: tăng giảm giá để tiền hoàn khi trả lại món không bao giờ âm.
+    let over = rest_amounts.total - before.total;
+    if over > 0 {
+        rest_discount = Some(Discount::Amount(rest_amounts.discount_amount + over));
+        rest_amounts = pricing::order_amounts(&rest, rest_discount);
+    }
     Ok(SplitPlan {
         lines: planned,
         items: items.join(", "),
         taken: pricing::order_amounts(&taken, taken_discount),
         taken_discount,
-        rest: pricing::order_amounts(&rest, rest_discount),
+        rest: rest_amounts,
         rest_discount,
     })
 }
@@ -154,6 +166,12 @@ pub(crate) async fn plan_for_order(tx: &mut Tx, order: &OrderHead, picks: &[Line
     .bind(order.id)
     .fetch_all(&mut **tx)
     .await?;
+    // Đơn đã trả: phần tách là món khách trả lại (Q16).
+    let returns_all =
+        |l: &SplitLine| l.status == "void" || picks.iter().any(|p| p.line_id == l.id && p.quantity == l.quantity);
+    if order.status == "paid" && !picks.is_empty() && lines.iter().all(returns_all) {
+        return Err(bad(RETURN_ALL));
+    }
     plan_split(&lines, picks, order.discount())
 }
 
@@ -579,6 +597,35 @@ mod tests {
         let p = plan_split(&lines, &[pick(2, 1)], None).unwrap();
         assert!(p.lines[0].parts.is_none());
         assert_eq!((p.taken.total, p.rest.total), (60_000, 70_000));
+    }
+
+    #[test]
+    fn rest_never_exceeds_order() {
+        // Giảm dòng theo % + giảm cả đơn, đủ kiểu làm tròn lẻ, gồm đơn về 0 đ.
+        for (price, quantity, p) in (1..40).flat_map(|a| (2..5).flat_map(move |b| [10, 33, 50, 66].map(|c| (a, b, c))))
+        {
+            let lines = [
+                line(1, price, quantity, Some(Discount::Percent(p)), "sent"),
+                line(2, 7, 1, None, "sent"),
+            ];
+            let subtotal: i64 = lines.iter().map(|l| l.line_total).sum();
+            let discounts = [
+                Discount::Amount(1),
+                Discount::Amount(subtotal - 1),
+                Discount::Amount(subtotal),
+                Discount::Percent(p),
+            ];
+            for d in discounts {
+                let before = subtotal - d.amount_on(subtotal);
+                for q in 1..quantity {
+                    let rest = plan_split(&lines, &[pick(1, q)], Some(d)).unwrap().rest.total;
+                    assert!(
+                        (0..=before).contains(&rest),
+                        "{price} × {quantity} −{p} %, {d:?}, tách {q}: {rest}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

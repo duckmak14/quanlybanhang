@@ -270,29 +270,105 @@ pub(crate) async fn deduct_for_order(
     ledger.save(tx, current).await
 }
 
-/// Huỷ hoá đơn đã trả (Q19): đảo mọi biến động `sale` của đơn bằng `sale_reversal` đúng số đã ghi. Đơn trả trước khi
-/// có kho (không có biến động) thì không làm gì.
-pub(crate) async fn reverse_order(tx: &mut Tx, current: &CurrentUser, order_id: Uuid) -> AppResult<()> {
-    let sales: Vec<(Uuid, Uuid, Uuid, i64, i64)> = sqlx::query_as(
-        "SELECT shop_id, ingredient_id, order_line_id, quantity_delta, value_delta FROM stock_movements \
-         WHERE order_id = $1 AND kind = 'sale' ORDER BY created_at, id",
+/// Số ròng đơn đang trừ kho của từng (dòng món, nguyên liệu): Σ `sale` + `sale_reversal`, bỏ cặp đã về 0.
+#[derive(FromRow)]
+struct NetSale {
+    shop_id: Uuid,
+    ingredient_id: Uuid,
+    line_id: Uuid,
+    quantity: i64,
+    value: i64,
+}
+
+/// Theo thứ tự ghi lần đầu. Gọi khi đang khoá đơn.
+async fn net_sales(tx: &mut Tx, order_id: Uuid) -> AppResult<Vec<NetSale>> {
+    Ok(sqlx::query_as(
+        "SELECT shop_id, ingredient_id, order_line_id AS line_id, SUM(quantity_delta)::bigint AS quantity, \
+           SUM(value_delta)::bigint AS value \
+         FROM stock_movements WHERE order_id = $1 AND kind IN ('sale', 'sale_reversal') \
+         GROUP BY shop_id, ingredient_id, order_line_id \
+         HAVING SUM(quantity_delta) <> 0 OR SUM(value_delta) <> 0 \
+         ORDER BY MIN(created_at), order_line_id, ingredient_id",
     )
     .bind(order_id)
     .fetch_all(&mut **tx)
-    .await?;
+    .await?)
+}
+
+/// Huỷ hoá đơn đã trả (Q19): đảo số ròng đơn còn đang trừ bằng `sale_reversal`. Đơn chưa từng trả lại món thì đó đúng
+/// là các biến động `sale` đã ghi; đơn trả trước khi có kho (không có biến động) thì không làm gì.
+pub(crate) async fn reverse_order(tx: &mut Tx, current: &CurrentUser, order_id: Uuid) -> AppResult<()> {
+    let sales = net_sales(tx, order_id).await?;
     if sales.is_empty() {
         return Ok(());
     }
-    let mut ledger = Ledger::lock(tx, current.tenant_id, sales.iter().map(|s| (s.0, s.1))).await?;
-    for (shop_id, ingredient_id, line_id, quantity, value) in sales {
-        let delta = ledger.stock(shop_id, ingredient_id).reverse(Delta { quantity, value });
-        ledger.push(
-            shop_id,
-            ingredient_id,
-            "sale_reversal",
-            delta,
-            Source::Order { order_id, line_id },
-        );
+    let mut ledger = Ledger::lock(
+        tx,
+        current.tenant_id,
+        sales.iter().map(|s| (s.shop_id, s.ingredient_id)),
+    )
+    .await?;
+    for s in sales {
+        let delta = ledger.stock(s.shop_id, s.ingredient_id).reverse(Delta {
+            quantity: s.quantity,
+            value: s.value,
+        });
+        let source = Source::Order {
+            order_id,
+            line_id: s.line_id,
+        };
+        ledger.push(s.shop_id, s.ingredient_id, "sale_reversal", delta, source);
+    }
+    ledger.save(tx, current).await
+}
+
+/// Món khách trả lại: `quantity` trong `of` suất của dòng `from`, nay là dòng `to` (= `from` khi trả cả dòng).
+pub(crate) struct ReturnedLine {
+    pub from: Uuid,
+    pub to: Uuid,
+    pub quantity: i32,
+    pub of: i32,
+}
+
+/// Kho khi trả lại món đã thanh toán (docs/plans/orders-2b.md mục 3): đảo phần trả lại trên dòng gốc theo số ròng đang
+/// trừ (trả nốt cả dòng thì lấy trọn phần dư). `restock = false` (món đã làm): ghi lại `sale` đúng số đó trên dòng trả
+/// lại, tồn không đổi. Món không có biến động (chưa có công thức, đơn trả trước khi có kho) thì không ghi gì.
+pub(crate) async fn return_lines(
+    tx: &mut Tx,
+    current: &CurrentUser,
+    order_id: Uuid,
+    lines: &[ReturnedLine],
+    restock: bool,
+) -> AppResult<()> {
+    let mut parts = Vec::new();
+    for s in net_sales(tx, order_id).await? {
+        if let Some(line) = lines.iter().find(|l| l.from == s.line_id) {
+            let net = Delta {
+                quantity: s.quantity,
+                value: s.value,
+            };
+            parts.push((s.shop_id, s.ingredient_id, line, net.portion(line.quantity, line.of)));
+        }
+    }
+    if parts.is_empty() {
+        return Ok(());
+    }
+    let mut ledger = Ledger::lock(tx, current.tenant_id, parts.iter().map(|p| (p.0, p.1))).await?;
+    for (shop_id, ingredient_id, line, part) in parts {
+        let source = |line_id| Source::Order { order_id, line_id };
+        let back = if restock {
+            ledger.stock(shop_id, ingredient_id).reverse(part)
+        } else {
+            // Đảo rồi ghi lại đúng số đó: không chạm dòng tồn, vì tính qua lại khi tồn ≤ 0 sẽ làm sai giá gần nhất.
+            Delta {
+                quantity: -part.quantity,
+                value: -part.value,
+            }
+        };
+        ledger.push(shop_id, ingredient_id, "sale_reversal", back, source(line.from));
+        if !restock {
+            ledger.push(shop_id, ingredient_id, "sale", part, source(line.to));
+        }
     }
     ledger.save(tx, current).await
 }

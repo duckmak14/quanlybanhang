@@ -103,6 +103,20 @@ pub async fn food_cost(
     .into_iter()
     .map(|(line, cost, partial)| (line, (cost, partial)))
     .collect();
+    // Giá vốn món đã làm bị khách trả lại (Q15 của docs/plans/orders-2b.md): số ròng trên dòng `returned`, gán theo đơn
+    // như giá vốn công thức. Dòng gốc chỉ có thêm `sale_reversal` nên cờ `partial` ở trên không đổi; món trả lại đã
+    // cộng lại kho thì ròng 0.
+    let returned_cost: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(-SUM(m.value_delta), 0)::int8 \
+         FROM stock_movements m JOIN order_lines l ON l.id = m.order_line_id JOIN orders o ON o.id = m.order_id \
+         WHERE l.returned AND m.kind IN ('sale', 'sale_reversal') AND o.status = 'paid' AND o.shop_id = ANY($1) \
+           AND business_date(o.paid_at) BETWEEN $2 AND $3",
+    )
+    .bind(&scope.shop_ids)
+    .bind(from)
+    .bind(to)
+    .fetch_one(&mut *tx)
+    .await?;
     // Huỷ hàng + kiểm kho trong kỳ, kể cả dòng đảo của phiếu huỷ / kiểm bị huỷ.
     let losses: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
         "SELECT d.kind, SUM(m.value_delta)::int8 \
@@ -139,7 +153,8 @@ pub async fn food_cost(
         &items,
         losses.get("waste").copied().unwrap_or(0),
         losses.get("count").copied().unwrap_or(0),
-    );
+    )
+    .with_returned_cost(returned_cost);
     let item_ids: Vec<Uuid> = items.iter().map(|i| i.item_id).collect();
     let names: HashMap<Uuid, String> = sqlx::query_as("SELECT id, name FROM menu_items WHERE id = ANY($1)")
         .bind(&item_ids)
