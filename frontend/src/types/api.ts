@@ -1322,6 +1322,20 @@ export type PayRate = {
   createdAt: string;
 };
 
+export type PayRateBrief = Pick<PayRate, 'id' | 'kind' | 'amount' | 'effectiveFrom'>;
+
+/** Mỗi nhân viên một dòng, kể cả người chưa có mức lương và người đã khoá tài khoản. */
+export type EmployeePayRate = {
+  userId: string;
+  userName: string;
+  role: UserRole;
+  disabledAt: string | null;
+  /** Đang áp dụng theo ngày kinh doanh hôm nay; `null`: chưa có. */
+  current: PayRateBrief | null;
+  /** Mức sắp áp dụng gần nhất. */
+  next: PayRateBrief | null;
+};
+
 export type AllowanceBasis = 'monthly' | 'per_workday';
 
 export const ALLOWANCE_BASIS_LABELS: Record<AllowanceBasis, string> = {

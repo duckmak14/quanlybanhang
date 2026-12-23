@@ -6992,7 +6992,12 @@ async fn payroll_tables_are_isolated() {
     let (_, types) = get(&ctx, &b.owner_token, "/api/allowance-types").await;
     assert_eq!(types, json!([]));
     let (status, rates) = get(&ctx, &b.owner_token, "/api/pay-rates").await;
-    assert_eq!((status, rates), (StatusCode::OK, json!([])));
+    assert_eq!(status, StatusCode::OK);
+    // B chỉ thấy người của B (Chủ quán + nv-b), chưa ai có mức lương.
+    let rates = rates.as_array().unwrap();
+    assert_eq!(rates.len(), 2, "{rates:?}");
+    assert!(rates.iter().any(|r| r["userId"] == b_staff));
+    assert!(rates.iter().all(|r| r["userId"] != a_staff && r["current"].is_null()));
     for path in ["pay-adjustments", "salary-advances"] {
         let (status, list) = get(
             &ctx,
@@ -7388,7 +7393,7 @@ async fn locked_payroll_month_blocks_inputs() {
     ok_post(&ctx, o, &void_advance, reason).await;
 }
 
-/// Mức hiện tại: dòng mới nhất đã tới hiệu lực theo ngày kinh doanh; xoá phụ cấp gán nhầm rồi nhập lại đúng ngày.
+/// Mỗi người một dòng: mức mới nhất đã tới hiệu lực theo ngày kinh doanh + mức sắp tới gần nhất; xoá phụ cấp gán nhầm rồi nhập lại đúng ngày.
 #[tokio::test]
 async fn current_pay_rates_and_allowance_delete() {
     let Some(ctx) = setup().await else { return };
@@ -7400,8 +7405,8 @@ async fn current_pay_rates_and_allowance_delete() {
     }
     let today = business_today(&ctx, &t).await;
     let day = |offset: i64| (today + chrono::Duration::days(offset)).to_string();
-    // nv1: cũ → hôm nay → mai; nv2: chỉ có mức cũ, bị khoá tài khoản; nv3: chỉ có mức từ mai; nv4: chưa có mức.
-    for (who, amount, offset) in [(0, 3, 1), (0, 2, 0), (0, 1, -30), (1, 4, -1), (2, 5, 1)] {
+    // nv1: cũ → hôm nay → mai → tuần sau; nv2: chỉ có mức cũ, bị khoá tài khoản; nv3: chỉ có mức từ mai; nv4: chưa có mức.
+    for (who, amount, offset) in [(0, 6, 7), (0, 3, 1), (0, 2, 0), (0, 1, -30), (1, 4, -1), (2, 5, 1)] {
         let path = format!("/api/employees/{}/pay-rates", staff[who]);
         let body = json!({ "kind": "hourly", "amount": amount, "effectiveFrom": day(offset) });
         ok_post(&ctx, o, &path, body).await;
@@ -7417,14 +7422,29 @@ async fn current_pay_rates_and_allowance_delete() {
     let (status, list) = get(&ctx, o, "/api/pay-rates").await;
     assert_eq!(status, StatusCode::OK, "{list}");
     let list = list.as_array().unwrap();
-    assert_eq!(list.len(), 2, "{list:?}");
-    for (who, amount, offset) in [(0, 2, 0), (1, 4, -1)] {
+    assert_eq!(list.len(), 5, "Chủ quán + 4 nhân viên: {list:?}");
+    assert_eq!(list[4]["userId"], staff[1], "người đã khoá xếp cuối");
+    let brief = |rate: &Value| {
+        (
+            rate["amount"].as_i64(),
+            rate["effectiveFrom"].as_str().map(str::to_owned),
+        )
+    };
+    let some = |amount: i64, offset: i64| (Some(amount), Some(day(offset)));
+    let none = (None, None);
+    for (who, now, next) in [
+        (0, some(2, 0), some(3, 1)),
+        (1, some(4, -1), none.clone()),
+        (2, none.clone(), some(5, 1)),
+        (3, none.clone(), none),
+    ] {
         let row = list.iter().find(|r| r["userId"] == staff[who]).unwrap();
-        assert_eq!(
-            (&row["amount"], &row["effectiveFrom"]),
-            (&json!(amount), &json!(day(offset)))
-        );
+        assert_eq!((brief(&row["current"]), brief(&row["next"])), (now, next), "{row}");
+        assert_eq!(row["disabledAt"].is_string(), who == 1, "{row}");
+        assert!(row["userName"].is_string() && row["role"] == "Staff", "{row}");
     }
+    let nv1 = list.iter().find(|r| r["userId"] == staff[0]).unwrap();
+    assert!(nv1["current"]["id"].is_string() && nv1["current"]["kind"] == "hourly");
 
     let s = seed_pay(&ctx, &t, &staff[3]).await;
     let path = format!("/api/employee-allowances/{}", s.allowance);

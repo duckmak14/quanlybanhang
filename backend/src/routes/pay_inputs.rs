@@ -1,5 +1,5 @@
 //! Dữ liệu đầu vào của lương (docs/plans/payroll.md mục 4, T1), **chỉ Chủ quán** (Q13):
-//! - `/employees/{id}/pay-rates`, `/pay-rates/{id}`: lịch sử mức lương (thêm, xoá); `/pay-rates`: mức hiện tại mọi người.
+//! - `/employees/{id}/pay-rates`, `/pay-rates/{id}`: lịch sử mức lương (thêm, xoá); `/pay-rates`: mức hiện tại + sắp tới của mọi người.
 //! - `/allowance-types`: danh mục phụ cấp; `/employees/{id}/allowances`: phụ cấp của người (`amount = 0` = dừng);
 //!   `/employee-allowances/{id}`: xoá dòng gán nhầm.
 //! - `/pay-adjustments`: thưởng / phạt tay; `/salary-advances`: ứng lương (huỷ có lý do, không xoá).
@@ -131,18 +131,48 @@ async fn fetch_rate(tx: &mut Tx, id: Uuid) -> AppResult<PayRateDto> {
         .ok_or_else(|| AppError::NotFound("Không tìm thấy mức lương.".to_owned()))
 }
 
-/// Mức đang áp dụng hôm nay (ngày kinh doanh) của mọi người, kể cả người đã khoá. Chưa có mức nào tới hiệu lực thì không
-/// có trong danh sách.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateBrief {
+    id: Uuid,
+    kind: String,
+    amount: i64,
+    effective_from: NaiveDate,
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct EmployeeRateDto {
+    user_id: Uuid,
+    user_name: String,
+    role: String,
+    disabled_at: Option<DateTime<Utc>>,
+    /// Đang áp dụng theo ngày kinh doanh hôm nay.
+    current: Option<sqlx::types::Json<RateBrief>>,
+    /// Sắp áp dụng, gần nhất.
+    next: Option<sqlx::types::Json<RateBrief>>,
+}
+
+/// Mỗi nhân viên một dòng, kể cả người chưa có mức và người đã khoá (Q18); người đã khoá xếp cuối.
 pub async fn list_current_rates(
     current: CurrentUser,
     State(state): State<AppState>,
-) -> AppResult<Json<Vec<PayRateDto>>> {
+) -> AppResult<Json<Vec<EmployeeRateDto>>> {
     current.require_owner()?;
     let mut tx = db::tenant_tx(&state.pool, current.tenant_id).await?;
-    let rows = sqlx::query_as(AssertSqlSafe(format!(
-        "{SELECT_RATE} WHERE r.id IN (SELECT DISTINCT ON (user_id) id FROM pay_rates \
-           WHERE effective_from <= business_date(now()) ORDER BY user_id, effective_from DESC) ORDER BY r.user_id"
-    )))
+    let rows = sqlx::query_as(
+        "SELECT u.id AS user_id, u.display_name AS user_name, u.role, u.disabled_at, c.rate AS current, n.rate AS next \
+         FROM (SELECT business_date(now()) AS today) d CROSS JOIN users u \
+         LEFT JOIN LATERAL ( \
+           SELECT jsonb_build_object('id', id, 'kind', kind, 'amount', amount, 'effectiveFrom', effective_from) AS rate \
+           FROM pay_rates WHERE user_id = u.id AND effective_from <= d.today ORDER BY effective_from DESC LIMIT 1 \
+         ) c ON true \
+         LEFT JOIN LATERAL ( \
+           SELECT jsonb_build_object('id', id, 'kind', kind, 'amount', amount, 'effectiveFrom', effective_from) AS rate \
+           FROM pay_rates WHERE user_id = u.id AND effective_from > d.today ORDER BY effective_from LIMIT 1 \
+         ) n ON true \
+         ORDER BY u.disabled_at IS NOT NULL, u.display_name, u.id",
+    )
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;

@@ -248,7 +248,7 @@ export const endpoints = {
   },
   /** Lương: dữ liệu đầu vào (chỉ Chủ quán). Dữ liệu thuộc tháng đã chốt → 409 `payroll_locked`. */
   pay: {
-    /** Mức đang áp dụng của mọi người. */
+    /** Mỗi nhân viên một dòng: mức đang áp dụng + mức sắp tới. */
     currentRates: '/api/pay-rates',
     /** Lịch sử mức lương / thêm mức. */
     rates: (userId: string) => `/api/employees/${userId}/pay-rates`,

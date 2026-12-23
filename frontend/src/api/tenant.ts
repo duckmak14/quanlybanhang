@@ -1,4 +1,4 @@
-import useSWR from 'swr';
+import useSWR, { mutate as globalMutate } from 'swr';
 
 import axios, { fetcher, endpoints } from 'src/utils/axios';
 
@@ -71,6 +71,7 @@ import type {
   FoodCostReport,
   ReportTimeline,
   AllowanceBasis,
+  EmployeePayRate,
   DeliveryChannel,
   ReportChannelRow,
   ReportPaymentRow,
@@ -1117,13 +1118,18 @@ export function useStockReport(filter: ReportFilter | null) {
 // ----------------------------------------------------------------------
 // Lương: dữ liệu đầu vào (chỉ Chủ quán; tham số `null` thì không gọi, tránh 403). Dữ liệu thuộc tháng đã chốt → 409.
 
-/** Mức đang áp dụng hôm nay của mọi người; ai chưa có mức tới hiệu lực thì không có dòng. */
+/** Mỗi nhân viên một dòng (cả người chưa có mức, người đã khoá): mức đang áp dụng + mức sắp tới. */
 export function useCurrentPayRates(enabled: boolean) {
-  const { data, error, isLoading, mutate } = useSWR<PayRate[]>(
+  const { data, error, isLoading, mutate } = useSWR<EmployeePayRate[]>(
     enabled ? endpoints.pay.currentRates : null,
     fetcher
   );
   return { currentRates: data ?? [], error, isLoading, mutate };
+}
+
+/** Tải lại danh sách mức hiện tại và lịch sử của từng người đang mở. */
+function refreshPayRates() {
+  return globalMutate((key) => typeof key === 'string' && key.endsWith('/pay-rates'));
 }
 
 /** Lịch sử mức lương của một người, mới nhất trước. */
@@ -1137,14 +1143,16 @@ export function usePayRates(userId: string | null) {
 
 export type PayRateInput = { kind: PayKind; amount: number; effectiveFrom: string; note?: string };
 
-/** Đã có mức cùng ngày → 409. */
+/** Đã có mức cùng ngày → 409. Tự tải lại các danh sách mức lương. */
 export async function createPayRate(userId: string, input: PayRateInput) {
   const res = await axios.post<PayRate>(endpoints.pay.rates(userId), input);
+  await refreshPayRates();
   return res.data;
 }
 
 export async function deletePayRate(id: string) {
   await axios.delete(endpoints.pay.rate(id));
+  await refreshPayRates();
 }
 
 /** Danh mục phụ cấp, kể cả loại đã ngừng dùng. */

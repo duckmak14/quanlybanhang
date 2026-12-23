@@ -110,7 +110,7 @@ ca vắng, ngày nghỉ theo loại, phụ cấp, điều chỉnh, ứng, nợ �
 |---|---|---|
 | PATCH | `/api/tenant` | thêm 4 trường cài đặt lương (Chủ quán) |
 | GET / POST | `/api/employees/{id}/pay-rates` | lịch sử mức lương; thêm mức (`kind`, `amount`, `effectiveFrom`, `note`) |
-| GET | `/api/pay-rates` | mức đang áp dụng của mọi người (mục 8.5) |
+| GET | `/api/pay-rates` | mỗi nhân viên một dòng: mức đang áp dụng + mức sắp tới (mục 8.5) |
 | DELETE | `/api/pay-rates/{id}` | chỉ khi `effectiveFrom` thuộc tháng chưa chốt |
 | GET / POST | `/api/allowance-types`; PATCH `/api/allowance-types/{id}` | danh mục phụ cấp |
 | GET / POST | `/api/employees/{id}/allowances` | phụ cấp của người (`allowanceTypeId`, `amount`, `effectiveFrom`) |
@@ -119,8 +119,8 @@ ca vắng, ngày nghỉ theo loại, phụ cấp, điều chỉnh, ứng, nợ �
 | GET / POST | `/api/salary-advances?month=&userId=` ; POST `/api/salary-advances/{id}/void` | ứng lương |
 | GET | `/api/payroll/{yyyy-mm}` | nháp (tính ngay) hoặc ảnh chụp đã chốt; `status`, danh sách phiếu + dòng |
 | GET | `/api/payroll/{yyyy-mm}/issues` | vấn đề trước khi chốt (Q26) |
-| POST | `/api/payroll/{yyyy-mm}/lock` | `{ confirm: true }`; tháng chưa kết thúc theo ngày kinh doanh → 409 |
-| POST | `/api/payroll/{yyyy-mm}/reopen` | `{ reason }`; có người đã trả → 409 |
+| POST | `/api/payroll/{yyyy-mm}/lock` | `{ confirm: true }`; tháng chưa kết thúc theo ngày kinh doanh, hoặc tháng sau đang chốt → 409 (mục 8.4) |
+| POST | `/api/payroll/{yyyy-mm}/reopen` | `{ reason }`; có người đã trả, hoặc tháng sau đang chốt → 409 (mục 8.4) |
 | POST / DELETE | `/api/payroll/{yyyy-mm}/payslips/{userId}/paid` | đánh dấu / bỏ đánh dấu đã trả (`method`, `paidAt`; bỏ: `reason`) |
 | GET | `/api/me/payslips` ; `/api/me/payslips/{yyyy-mm}` ; `/api/me/salary-advances` | mọi vai trò, chỉ tháng đã chốt |
 
@@ -187,7 +187,7 @@ kiểu / endpoint `endpoints.pay` / hook ở frontend. T2 **không cần** thêm
 | `GET /api/employees/{id}/pay-rates` | — | `PayRate[]`, mới nhất trước |
 | `POST` cùng đường dẫn | `{kind, amount, effectiveFrom, note?}` | `PayRate`; trùng ngày → 409 |
 | `DELETE /api/pay-rates/{id}` | — | 204 |
-| `GET /api/pay-rates` | — | `PayRate[]`, tối đa một dòng mỗi người |
+| `GET /api/pay-rates` | — | `EmployeePayRate[]`: `{userId, userName, role, disabledAt, current, next}`; `current` / `next`: `{id, kind, amount, effectiveFrom}` hoặc `null` |
 | `GET` / `POST /api/allowance-types`, `PATCH …/{id}` | `{name, basis, active?, sortOrder?}` (PATCH: trường thiếu giữ nguyên) | `AllowanceType`; trùng tên → 409 |
 | `GET /api/employees/{id}/allowances` | — | `EmployeeAllowance[]` cả lịch sử |
 | `POST` cùng đường dẫn | `{allowanceTypeId, amount, effectiveFrom}` (0 = dừng) | `EmployeeAllowance`; trùng loại + ngày → 409 |
@@ -227,11 +227,13 @@ hàng, chấm công (khoá ngoại tới `tenants`). Test `payroll_input_waits_f
 - `payslips`: `pay_kind` NULL chỉ khi `no_rate`; `paid_at/method/by` cùng có hoặc cùng trống. Xoá phiếu tự xoá dòng phiếu.
 - `payslip_lines.kind` cho phép: `regular`, `overtime`, `paid_leave`, `base`, `day_deduction`, `allowance`, `late_penalty`,
   `absence_penalty`, `adjustment`, `advance`, `advance_debt` (nợ ứng tháng trước).
-- Nợ ứng nối tháng: nên chặn mở lại tháng M khi M+1 đang chốt, và chốt M khi M+1 đã chốt; T1 chỉ khoá theo đúng tháng của khoản
-  ứng nên không tự chặn được chuỗi này.
+- **Đã duyệt, T2 phải làm** (nợ ứng nối tháng): không chốt và không mở lại tháng M khi tháng M+1 đang chốt → 409; muốn sửa thì mở
+  lại từ tháng mới nhất. Kiểm sau khi khoá dòng `tenants` (mục 8.3). T1 chỉ khoá theo đúng tháng của khoản ứng nên không tự
+  chặn được chuỗi này.
 
-### 8.5 Hai API thêm ngoài plan (đã duyệt, cho màn hình T3)
-- `GET /api/pay-rates`: mức đang áp dụng hôm nay (theo ngày kinh doanh) của mọi người, kể cả người đã khoá. Người chưa có mức,
-  hoặc chỉ có mức ở tương lai, **không có dòng**: T3 ghép với danh sách nhân viên và hiện "chưa có mức lương".
-- `DELETE /api/employee-allowances/{id}`: xoá dòng gán nhầm, dòng trước đó cùng loại áp dụng trở lại. Muốn dừng phụ cấp thì thêm
-  dòng 0 đ, không xoá.
+### 8.5 Hai API thêm cho màn hình T3 (đã duyệt, đã làm)
+- `GET /api/pay-rates`: mỗi nhân viên một dòng (cả Chủ quán, như danh sách nhân viên), gồm người chưa có mức lương và người đã
+  khoá (Q18, xếp cuối). `current`: mức đang áp dụng theo ngày kinh doanh hôm nay; `next`: mức sắp áp dụng gần nhất. Hook
+  `useCurrentPayRates`; `createPayRate` / `deletePayRate` tự tải lại danh sách này và lịch sử mức lương đang mở.
+- `DELETE /api/employee-allowances/{id}`: xoá dòng gán nhầm, dòng trước đó cùng loại áp dụng trở lại; cùng luật khoá với xoá mức
+  lương. Muốn dừng phụ cấp thì thêm dòng 0 đ, không xoá.
