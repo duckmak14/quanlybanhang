@@ -250,7 +250,9 @@ export function AuditLogView() {
               </Typography>
               {Object.entries(viewing.changes).map(([key, change]) => (
                 <Stack key={key} sx={{ p: 1.5, borderRadius: 1, bgcolor: 'background.neutral' }}>
-                  <Typography variant="subtitle2">{auditFieldLabel(key)}</Typography>
+                  <Typography variant="subtitle2">
+                    {auditFieldLabel(key, viewing.action)}
+                  </Typography>
                   {viewing.action === 'auth.login_failed' ? (
                     <Typography variant="body2">
                       {summarizeAuditChanges(viewing.action, viewing.changes)}

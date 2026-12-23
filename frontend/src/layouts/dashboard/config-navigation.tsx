@@ -158,6 +158,26 @@ export function useNavData() {
           },
         ],
       },
+      // Lương: chỉ Chủ quán (Q13, Q28). T4 thêm "Bảng lương tháng" vào đây; "Phiếu lương của tôi" cho mọi vai trò.
+      ...(isOwner
+        ? [
+            {
+              subheader: 'Lương',
+              items: [
+                {
+                  title: 'Mức lương & phụ cấp',
+                  path: paths.dashboard.payroll.rates,
+                  icon: icon('solar:money-bag-bold-duotone'),
+                },
+                {
+                  title: 'Ứng lương',
+                  path: paths.dashboard.payroll.advances,
+                  icon: icon('solar:hand-money-bold-duotone'),
+                },
+              ],
+            },
+          ]
+        : []),
       // Chỉ Chủ quán quản lý tài khoản, quán, nhật ký (backend cũng chặn API).
       ...(isOwner
         ? [

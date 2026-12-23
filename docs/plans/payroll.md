@@ -237,3 +237,34 @@ hàng, chấm công (khoá ngoại tới `tenants`). Test `payroll_input_waits_f
   `useCurrentPayRates`; `createPayRate` / `deletePayRate` tự tải lại danh sách này và lịch sử mức lương đang mở.
 - `DELETE /api/employee-allowances/{id}`: xoá dòng gán nhầm, dòng trước đó cùng loại áp dụng trở lại; cùng luật khoá với xoá mức
   lương. Muốn dừng phụ cấp thì thêm dòng 0 đ, không xoá.
+
+## 10. Bàn giao T3 (màn hình nhập liệu)
+Chỉ frontend. **Không sửa** `types/api.ts`, `utils/axios.ts`, `api/tenant.ts`, backend.
+
+### 10.1 File chính
+- Route `/dashboard/payroll/rates` (Mức lương & phụ cấp), `/dashboard/payroll/advances` (Ứng lương); đường dẫn ở `paths.dashboard.payroll`.
+- `sections/payroll/view/pay-rates-view.tsx` (danh sách người), `employee-pay-dialog.tsx` (mức lương + phụ cấp của một người),
+  `allowance-types-tab.tsx` (danh mục), `view/salary-advances-view.tsx`.
+- Thẻ "Lương" trong `sections/shop/store-settings.tsx` (`PayrollSettingsCard`), ở màn Quán / chi nhánh.
+- Nhãn nhật ký `sections/audit/labels.ts`. `kind` của mức lương và đơn nghỉ trùng tên trường nên `auditFieldLabel` nhận thêm
+  `action`. Nhãn `payroll.lock|reopen|pay|unpay` và các trường đi kèm đặt theo code T2 lúc **chưa commit**: T4 đối chiếu lại sau khi gộp.
+
+### 10.2 Dùng lại cho T4
+- `sections/payroll/components.tsx`: `PayrollOwnerPage` (khung + chặn vai trò, không gọi API khi bị chặn; không dùng cho "Phiếu lương
+  của tôi"), `MonthStepper`, `PersonSelect`, `PayActionDialog` (xác nhận / nhập liệu, `withReason` cho mở lại kỳ, huỷ, bỏ đã trả; lỗi giữ
+  trong hộp), `PayErrorAlert` (409 `payroll_locked`), `DateField`.
+- `sections/payroll/utils.ts`: `formatPayRate`, `formatAllowance`, `isPayrollLocked`, `MAX_PAY_AMOUNT`, `missingRates`… Tiền: `formatMoney`
+  (`reports/utils`), `MoneyField` (`checkout/components`; chỉ nhận số không âm, form thưởng / phạt cần thêm lựa chọn thưởng hay phạt).
+- Menu: thêm "Bảng lương tháng" vào nhóm "Lương" (chỉ Chủ quán) trong `config-navigation.tsx`, có comment chỗ chèn. "Phiếu lương của tôi"
+  cho mọi vai trò nên phải nằm ngoài khối `isOwner`.
+- Thông báo tháng đã chốt mới chỉ nói "mở lại kỳ lương"; khi có Bảng lương tháng thì gắn liên kết sang đó.
+
+### 10.3 Quyết định khi làm
+- Cảnh báo "chưa có mức lương" bỏ qua Chủ quán và người đã khoá; trong bảng thì mọi người chưa có mức vẫn có nhãn.
+- Dừng phụ cấp khi đã nhập sẵn mức sau ngày dừng: hộp thoại cảnh báo sẽ hưởng lại từ ngày đó, không tự xoá mức kia.
+- API mức lương / phụ cấp không trả `locked`, nên nút thêm / xoá không khoá trước; bấm vào tháng đã chốt thì hiện 409 trong hộp thoại.
+- Ghi ứng cho tháng khác tháng đang xem: lưu xong chuyển sang tháng đó.
+
+### 10.4 Đã thử
+Backend thật, DB `qlbh_test_payroll`, cửa hàng thử `t3pay8b9d` (owner / manager / nvan / binh / dao). Tháng đã chốt thử bằng một dòng
+`payroll_runs` chèn tay (đã xoá), **chưa chạy qua API chốt của T2**: T4 thử lại sau khi gộp.
