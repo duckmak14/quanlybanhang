@@ -5,6 +5,7 @@
 //! - Đơn = Σ dòng chưa huỷ − giảm cả đơn.
 //! - Giảm % làm tròn về đồng (nửa lên); giảm không vượt quá số tiền được giảm (không bao giờ âm).
 use chrono::NaiveDate;
+use serde::Serialize;
 
 /// Giảm tiền tối đa nhập được (đồng).
 pub const MAX_DISCOUNT_AMOUNT: i64 = 1_000_000_000;
@@ -65,7 +66,8 @@ pub fn line_amounts(unit_price: i64, quantity: i32, discount: Option<Discount>) 
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OrderAmounts {
     pub subtotal: i64,
     pub discount_amount: i64,
@@ -80,6 +82,76 @@ pub fn order_amounts(lines: &[(i64, bool)], discount: Option<Discount>) -> Order
         subtotal,
         discount_amount,
         total: subtotal - discount_amount,
+    }
+}
+
+// ----------------------------------------------------------------------
+// Chia dòng / giảm giá cả đơn (docs/plans/orders-2b.md mục 3): dùng chung cho tách, trả riêng và trả lại món.
+
+/// Hai cột `discount_kind`, `discount_value` để ghi DB.
+pub fn discount_columns(discount: Option<Discount>) -> (Option<&'static str>, Option<i64>) {
+    match discount {
+        Some(Discount::Percent(p)) => (Some("percent"), Some(p)),
+        Some(Discount::Amount(a)) => (Some("amount"), Some(a)),
+        None => (None, None),
+    }
+}
+
+/// Giảm theo số tiền; 0 đ là không giảm.
+fn amount_or_none(amount: i64) -> Option<Discount> {
+    (amount > 0).then_some(Discount::Amount(amount))
+}
+
+/// `⌊amount × part ÷ whole⌋`, không tràn số; `whole` ≤ 0 → 0.
+fn share(amount: i64, part: i64, whole: i64) -> i64 {
+    if whole <= 0 {
+        return 0;
+    }
+    // Kết quả ≤ `amount` khi `part` ≤ `whole` nên luôn vừa i64.
+    i64::try_from(i128::from(amount) * i128::from(part.min(whole)) / i128::from(whole)).unwrap_or(amount)
+}
+
+/// Một phần của dòng sau khi chia.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinePart {
+    pub discount: Option<Discount>,
+    pub amounts: LineAmounts,
+}
+
+/// Tách `taken` suất khỏi dòng `quantity` suất (0 < `taken` < `quantity`): trả (phần tách, phần còn lại).
+/// Giảm theo %: hai phần giữ nguyên %. Giảm theo số tiền: chia số đã thực giảm theo số lượng, làm tròn xuống ở phần
+/// tách, phần còn lại nhận phần dư nên tổng hai phần đúng bằng dòng cũ.
+pub fn split_line(unit_price: i64, quantity: i32, taken: i32, discount: Option<Discount>) -> (LinePart, LinePart) {
+    let (taken_discount, rest_discount) = match discount {
+        Some(Discount::Amount(_)) => {
+            let actual = line_amounts(unit_price, quantity, discount).discount_amount;
+            let part = share(actual, i64::from(taken), i64::from(quantity));
+            (amount_or_none(part), amount_or_none(actual - part))
+        }
+        other => (other, other),
+    };
+    let part = |quantity, discount| LinePart {
+        discount,
+        amounts: line_amounts(unit_price, quantity, discount),
+    };
+    (part(taken, taken_discount), part(quantity - taken, rest_discount))
+}
+
+/// Chia giảm giá cả đơn khi tách phần có tiền món `taken_subtotal` khỏi đơn có tiền món `subtotal` (trước khi tách):
+/// trả (giảm của phần tách, giảm của phần còn lại). Theo %: giữ nguyên %. Theo số tiền: chia số đã thực giảm theo tỷ
+/// lệ tiền món, làm tròn xuống ở phần tách; phần nào ra 0 đ thì bỏ giảm giá.
+pub fn split_order_discount(
+    discount: Option<Discount>,
+    subtotal: i64,
+    taken_subtotal: i64,
+) -> (Option<Discount>, Option<Discount>) {
+    match discount {
+        Some(d @ Discount::Amount(_)) => {
+            let actual = d.amount_on(subtotal);
+            let part = share(actual, taken_subtotal, subtotal);
+            (amount_or_none(part), amount_or_none(actual - part))
+        }
+        other => (other, other),
     }
 }
 
@@ -148,6 +220,101 @@ mod tests {
                 total: 0
             }
         );
+    }
+
+    #[test]
+    fn split_line_example() {
+        // 3 × 30.000 giảm 10.000, tách 1 (mục 3): 26.667 + 53.333 = 80.000.
+        let (a, b) = split_line(30_000, 3, 1, Some(Discount::Amount(10_000)));
+        assert_eq!(a.discount, Some(Discount::Amount(3_333)));
+        assert_eq!((a.amounts.line_total, b.amounts.line_total), (26_667, 53_333));
+        assert_eq!(b.discount, Some(Discount::Amount(6_667)));
+        // Theo %: giữ nguyên %.
+        let (a, b) = split_line(30_000, 3, 1, Some(Discount::Percent(10)));
+        assert_eq!((a.amounts.line_total, b.amounts.line_total), (27_000, 54_000));
+        assert_eq!(
+            (a.discount, b.discount),
+            (Some(Discount::Percent(10)), Some(Discount::Percent(10)))
+        );
+        // Phần tách ra 0 đ giảm: bỏ giảm giá ở phần đó.
+        let (a, b) = split_line(30_000, 3, 1, Some(Discount::Amount(2)));
+        assert_eq!((a.discount, b.discount), (None, Some(Discount::Amount(2))));
+        // Giảm nhập quá tiền dòng: chia số đã thực giảm, hai phần đều 0 đ.
+        let (a, b) = split_line(30_000, 3, 2, Some(Discount::Amount(MAX_DISCOUNT_AMOUNT)));
+        assert_eq!((a.amounts.line_total, b.amounts.line_total), (0, 0));
+        assert_eq!(a.discount, Some(Discount::Amount(60_000)));
+    }
+
+    #[test]
+    fn split_line_keeps_total() {
+        for unit in [0, 1, 7, 333, 29_999] {
+            for quantity in 2..=12 {
+                for discount in [1, 2, 10, 9_999, 50_000, 999_999] {
+                    let discount = Some(Discount::Amount(discount));
+                    let whole = line_amounts(unit, quantity, discount).line_total;
+                    for taken in 1..quantity {
+                        let (a, b) = split_line(unit, quantity, taken, discount);
+                        assert_eq!(a.amounts.line_total + b.amounts.line_total, whole);
+                        assert!(a.amounts.line_total >= 0 && b.amounts.line_total >= 0);
+                    }
+                    // Chia từng suất một tới suất cuối: tổng vẫn đúng.
+                    let (mut sum, mut rest) = (0, discount);
+                    for left in (2..=quantity).rev() {
+                        let (a, b) = split_line(unit, left, 1, rest);
+                        sum += a.amounts.line_total;
+                        rest = b.discount;
+                    }
+                    assert_eq!(sum + line_amounts(unit, 1, rest).line_total, whole);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn split_order_discount_example() {
+        // 2 trà 35.000 + 1 cơm 60.000 = 130.000, giảm 13.000; tách 1 trà (mục 3): 3.500 + 9.500.
+        let (a, b) = split_order_discount(Some(Discount::Amount(13_000)), 130_000, 35_000);
+        assert_eq!((a, b), (Some(Discount::Amount(3_500)), Some(Discount::Amount(9_500))));
+        assert_eq!(
+            split_order_discount(Some(Discount::Percent(10)), 130_000, 35_000),
+            (Some(Discount::Percent(10)), Some(Discount::Percent(10)))
+        );
+        assert_eq!(split_order_discount(None, 130_000, 35_000), (None, None));
+        // Phần tách 0 đ (món đã giảm hết): không giảm; phần còn lại giữ cả.
+        assert_eq!(
+            split_order_discount(Some(Discount::Amount(5_000)), 60_000, 0),
+            (None, Some(Discount::Amount(5_000)))
+        );
+        // Đơn 0 đ: không có gì để chia. Số lớn không tràn.
+        assert_eq!(split_order_discount(Some(Discount::Amount(5_000)), 0, 0), (None, None));
+        let big = 4_000_000_000_000_000;
+        assert_eq!(
+            split_order_discount(Some(Discount::Amount(MAX_DISCOUNT_AMOUNT)), big, big / 2),
+            (
+                Some(Discount::Amount(MAX_DISCOUNT_AMOUNT / 2)),
+                Some(Discount::Amount(MAX_DISCOUNT_AMOUNT / 2))
+            )
+        );
+    }
+
+    #[test]
+    fn split_order_discount_keeps_total() {
+        for subtotal in [1, 3, 99, 130_001] {
+            for taken in [0, 1, subtotal / 3, subtotal / 2, subtotal] {
+                for d in [1, 7, 13_000, 500_000] {
+                    let d = Some(Discount::Amount(d));
+                    let total = |s: i64, d| order_amounts(&[(s, false)], d).total;
+                    let (a, b) = split_order_discount(d, subtotal, taken);
+                    assert_eq!(total(taken, a) + total(subtotal - taken, b), total(subtotal, d));
+                }
+                // Theo %: lệch tối đa 1 đ do làm tròn.
+                for p in [1, 33, 50, 100] {
+                    let d = Discount::Percent(p);
+                    let parts = d.amount_on(taken) + d.amount_on(subtotal - taken);
+                    assert!((parts - d.amount_on(subtotal)).abs() <= 1);
+                }
+            }
+        }
     }
 
     #[test]

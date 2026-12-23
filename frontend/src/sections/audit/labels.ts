@@ -32,6 +32,9 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   'table.create': 'Tạo bàn',
   'table.update': 'Sửa bàn',
   'table.reorder': 'Sắp xếp bàn',
+  'order.merge': 'Gộp bàn',
+  'order.split': 'Tách / chuyển món',
+  'order.split_pay': 'Trả riêng một phần',
   'employee.update': 'Sửa hồ sơ nhân viên',
   'leave_allowance.update': 'Sửa phép năm',
   'shift_template.create': 'Tạo ca mẫu',
@@ -80,6 +83,7 @@ export const AUDIT_TARGET_TYPES: Record<string, string> = {
   area: 'Khu vực',
   table: 'Bàn',
   station: 'Trạm',
+  order: 'Đơn hàng',
   employee: 'Nhân viên',
   shift_template: 'Ca mẫu',
   shift: 'Ca làm',
@@ -220,6 +224,12 @@ const FIELD_LABELS: Record<string, string> = {
   net: 'Thực lĩnh (đ)',
   paidAt: 'Trả lúc',
   paidMethod: 'Cách trả',
+  fromCode: 'Từ đơn',
+  toCode: 'Sang đơn',
+  fromTable: 'Từ bàn',
+  toTable: 'Sang bàn',
+  items: 'Món',
+  total: 'Tổng đơn (đ)',
 };
 
 /** Trường trùng tên nhưng khác nghĩa theo hành động: hành động → trường → nhãn. */

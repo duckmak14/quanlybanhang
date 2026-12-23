@@ -104,3 +104,51 @@ tách bàn, trả riêng, chia đều, trả lại món mỗi cái một tài li
 - Tích hợp: gộp / tách giữ tổng tiền; hai máy gộp chéo cùng lúc không treo; `version` lệch → 409; trả riêng lỗi thì không đổi gì;
   trả lại nhiều lần rồi huỷ hoá đơn thì tiền và kho về đúng 0; hoàn vượt số đã trả bị chặn; báo cáo khớp; cách ly cửa hàng.
 - Migration chạy trên DB trống và DB có dữ liệu; đơn đã trả trước 2b vẫn huỷ và trả lại món được.
+
+## 8. Bàn giao T1 — backend gộp / tách / trả riêng (23/12/2026)
+Code: `backend/src/routes/order_split.rs`, hàm chia tiền ở `backend/src/pricing.rs`, migration `20261225000000_orders_2b.sql`
+(gồm cả phần của T2: `order_lines.returned`, chỉ mục thường `ix_payments_refund_of`).
+
+### 8.1 API thật
+| API | Thân | Trả về |
+|---|---|---|
+| `POST /api/orders/{id}/merge` | `{ version, fromOrderId, fromVersion }` | Đơn **đích** (`id`), có `mergedTables` |
+| `POST /api/orders/{id}/split` | `{ version, lines: [{ lineId, quantity }], tableId }` hoặc `{ …, toOrderId, toVersion }` | Đơn **gốc** (`id`) sau khi tách. Đơn mới tìm trong danh sách đơn mở theo `splitFrom` |
+| `POST /api/orders/{id}/split-preview` | `{ version, lines }` | `{ taken, remaining }`, mỗi phần `{ subtotal, discountAmount, total }`. Nhận đơn `open` và `paid` |
+| `POST /api/orders/{id}/split-pay` | `{ version, lines, expectedTotal, payments }` (`payments` như `/pay`) | Đơn **mới** đã trả (để in). Đơn gốc phải tải lại để lấy `version` mới |
+
+`OrderDto` thêm `mergedInto`, `mergedIntoCode`, `splitFrom`, `splitFromCode`, `mergedTables` (tên bàn, kể cả gộp nhiều bước); dòng món
+thêm `returned`.
+
+| Mã | Khi nào |
+|---|---|
+| 400 | Chưa chọn món, trùng `lineId`, số lượng ngoài 1…số của dòng, món đã huỷ, tách hết món; gộp với chính nó; đơn không phải tại chỗ (gộp, tách); một trong hai đơn đang giảm giá cả đơn (gộp, chuyển sang đơn đang mở); gửi cả hai / không gửi `tableId`, `toOrderId`; thiếu `toVersion`; bàn lạ / ngừng dùng, quán bán tại quầy. `split-pay`: mọi lỗi 400 của `/pay` (món được chọn chưa gửi ở đơn tại bàn, tổng khoản sai, chưa mở ca) |
+| 404 | Đơn / quán không có quyền, đơn cửa hàng khác, hai đơn khác quán, món không thuộc đơn |
+| 409 | `version` lệch ở một trong hai đơn, đơn đã đóng / đã gộp, bàn đang có đơn mở, tiền phần tách khác `expectedTotal` |
+
+Nhật ký ghi vào đơn ở đường dẫn: `order.merge`, `order.split`, `order.split_pay` với `fromCode`, `toCode`, `items`, `amount` (tiền phần
+chuyển), `total: { from, to }`; gộp / tách thêm `fromTable`, `toTable`.
+
+### 8.2 Hàm dùng lại
+- **T2**: `order_split::plan_for_order(tx, &head, &picks)` → `SplitPlan` (đã kiểm món, tính hai phần; tiền hoàn = `head.total − plan.rest.total`);
+  `move_line(tx, &line, order_id)` với chính đơn gốc thì chỉ chia dòng và trả id dòng tách để đánh dấu `void` + `returned`;
+  `set_order_discount(tx, id, plan.rest_discount)` rồi `orders::recalc_order`. `payments::settle` là phần thu tiền của `/pay`.
+- **T2 phải sửa**: `void_order` vẫn hoàn toàn bộ và đảo toàn bộ (đúng cho đơn tách / trả riêng, sai khi đã trả lại món); mục "Món
+  huỷ" của báo cáo Thất thoát phải loại dòng `returned`.
+- **T3**: `mergeOrder`, `splitOrder`, `previewSplitOrder`, `splitPayOrder` ở `frontend/src/api/tenant.ts`; kiểu `OrderLinePick`,
+  `OrderSplitPreview`. Số tiền QR = `taken.total`, nội dung = mã đơn gốc (Q10).
+- **T4**: đơn `merged` đã nằm trong lịch sử hoá đơn (nhãn "Đã gộp"); chưa có ô lọc riêng.
+
+### 8.3 Điểm tự chốt
+1. Trả riêng cho mọi loại đơn, gồm mang đi / giao hàng (đơn mới giữ kênh và mã kênh). Gộp và chuyển món chỉ cho đơn tại chỗ (Q4).
+2. Đơn mới giữ tên / SĐT khách của đơn gốc. Khi gộp, tên khách của đơn nguồn chỉ được lấy nếu đơn đích chưa có.
+3. Đơn trống vẫn gộp được (để giải phóng bàn). Đơn `merged` giữ `table_id` để hiện tên bàn; không chiếm bàn.
+4. Giảm dòng theo % được làm tròn ở từng phần, nên mỗi dòng bị chia cũng có thể lệch 1 đ như giảm % cả đơn.
+
+### 8.4 Giới hạn đã biết
+Báo cáo Thất thoát tìm **người giảm giá** qua nhật ký theo cặp (đơn, dòng). Món / đơn đã giảm giá rồi bị gộp hoặc tách sang đơn khác vẫn
+được tính đúng số tiền giảm, nhưng cột người giảm có thể trống. Đề nghị T2 xử lý khi sửa báo cáo này.
+
+### 8.5 Kiểm
+Migration chạy trên schema trống và trên DB có dữ liệu do bộ test cũ tạo. Chưa thử huỷ một hoá đơn được trả **trước** migration (phần
+code đó không đổi).

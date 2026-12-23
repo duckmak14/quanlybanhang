@@ -303,14 +303,15 @@ export const ORDER_TYPE_LABELS: Record<OrderType, string> = {
   delivery: 'Giao hàng',
 };
 
-/** `paid` / `voided` do T3 (thanh toán, huỷ hoá đơn) đặt. */
-export type OrderStatus = 'open' | 'paid' | 'cancelled' | 'voided';
+/** `paid` / `voided`: đã thanh toán / huỷ hoá đơn. `merged`: đã gộp vào `mergedInto`, 0 đ, không phải đơn huỷ. */
+export type OrderStatus = 'open' | 'paid' | 'cancelled' | 'voided' | 'merged';
 
 export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   open: 'Đang mở',
   paid: 'Đã thanh toán',
   cancelled: 'Đã huỷ',
   voided: 'Đã huỷ hoá đơn',
+  merged: 'Đã gộp',
 };
 
 export type DeliveryChannel = 'grab' | 'shopeefood' | 'be' | 'other';
@@ -366,6 +367,8 @@ export type OrderLine = {
   voidReason: string | null;
   voidedBy: string | null;
   voidedAt: string | null;
+  /** Dòng `void` do khách trả lại sau khi đã thanh toán. */
+  returned: boolean;
   createdBy: string;
   createdAt: string;
 };
@@ -404,10 +407,36 @@ export type Order = {
   lines: OrderLine[];
   /** Số lần đã in hoá đơn (T3); lần thứ hai trở đi in kèm "IN LẠI". */
   receiptPrints: number;
+  /** Đơn đã nhận món khi đơn này bị gộp (`merged`). */
+  mergedInto: string | null;
+  mergedIntoCode: string | null;
+  /** Đơn gốc khi đơn này được tách ra (tách bàn, trả riêng). */
+  splitFrom: string | null;
+  splitFromCode: string | null;
+  /** Tên bàn của các đơn đã gộp vào đơn này ("Gộp từ Bàn 5"). */
+  mergedTables: string[];
   /** Khoản thanh toán / hoàn tiền (T3), theo thứ tự ghi. */
   payments: Payment[];
   /** Còn phải trả: đơn mở = tổng − đã trả + đã hoàn; đơn đã đóng = 0. */
   amountDue: number;
+};
+
+/** Món được chọn để tách / trả riêng và số lượng (1 … số lượng của dòng). */
+export type OrderLinePick = {
+  lineId: string;
+  quantity: number;
+};
+
+export type OrderAmounts = {
+  subtotal: number;
+  discountAmount: number;
+  total: number;
+};
+
+/** Tiền hai phần nếu tách các món đã chọn; `taken.total` là `expectedTotal` khi trả riêng. */
+export type OrderSplitPreview = {
+  taken: OrderAmounts;
+  remaining: OrderAmounts;
 };
 
 // ----------------------------------------------------------------------

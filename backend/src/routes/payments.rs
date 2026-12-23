@@ -307,7 +307,7 @@ pub(crate) async fn check_can_view(tx: &mut Tx, current: &CurrentUser, order: &O
     }
 }
 
-/// Lịch sử hoá đơn (đơn đã đóng: đã trả / đã huỷ / đã huỷ hoá đơn), kèm món và khoản thanh toán.
+/// Lịch sử hoá đơn (đơn đã đóng: đã trả / đã huỷ / đã huỷ hoá đơn / đã gộp), kèm món và khoản thanh toán.
 /// Quản lý trở lên: theo khoảng ngày làm việc của đơn (`from`, `to`). Nhân viên: đơn đóng trong ca đang mở (bỏ qua
 /// `from` / `to`; chưa mở ca → rỗng).
 pub async fn history(
@@ -419,8 +419,7 @@ fn check_payments(lines: &[PayLine], due: i64, is_delivery: bool) -> Result<Vec<
     Ok(out)
 }
 
-/// Thanh toán đơn đang mở bằng một hoặc nhiều khoản (Q7). Tại bàn còn món chưa gửi → chặn; tại quầy / không bàn →
-/// trả xong tự gửi bếp (Q27). Trả xong: `paid`, ghi `paid_at`, `closed_by`.
+/// Thanh toán đơn đang mở bằng một hoặc nhiều khoản (Q7).
 pub async fn pay(
     current: CurrentUser,
     State(state): State<AppState>,
@@ -429,6 +428,22 @@ pub async fn pay(
 ) -> AppResult<Json<OrderDto>> {
     let mut tx = db::tenant_tx(&state.pool, current.tenant_id).await?;
     let (order, _) = lock_open(&mut tx, &current, id, body.version).await?;
+    settle(&mut tx, &current, &order, &body.payments).await?;
+    let dto = fetch_order(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(dto))
+}
+
+/// Thu tiền cả đơn chưa có khoản nào (đơn đang mở đã khoá, hoặc đơn trả riêng vừa tạo trong transaction này): tại bàn
+/// còn món chưa gửi → chặn; tại quầy / không bàn → trả xong tự gửi bếp (Q27). Ghi khoản tiền, trừ kho, đơn thành
+/// `paid` với `paid_at`, `closed_by`. Lỗi thì cả transaction phải bỏ.
+pub(crate) async fn settle(
+    tx: &mut Tx,
+    current: &CurrentUser,
+    order: &OrderHead,
+    payments: &[PayLine],
+) -> AppResult<()> {
+    let id = order.id;
     let (active_lines, new_lines, service_mode, total): (i64, i64, String, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM order_lines WHERE order_id = o.id AND status <> 'void'), \
            (SELECT count(*) FROM order_lines WHERE order_id = o.id AND status = 'new'), \
@@ -436,7 +451,7 @@ pub async fn pay(
          FROM orders o JOIN shops s ON s.id = o.shop_id WHERE o.id = $1",
     )
     .bind(id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if active_lines == 0 {
         return Err(bad("Đơn chưa có món."));
@@ -446,9 +461,9 @@ pub async fn pay(
         return Err(bad("Còn món chưa gửi bếp: gửi hoặc xoá món đó trước khi thanh toán."));
     }
     // Đơn mở chưa có khoản nào (thanh toán là một lần, xong thì đơn đóng): còn phải trả = tổng đơn.
-    let payments = check_payments(&body.payments, total, order.order_type == "delivery").map_err(|e| bad(&e))?;
+    let payments = check_payments(payments, total, order.order_type == "delivery").map_err(|e| bad(&e))?;
 
-    let shift_id = open_shift_id(&mut tx, order.shop_id, "FOR SHARE").await?;
+    let shift_id = open_shift_id(tx, order.shop_id, "FOR SHARE").await?;
     if shift_id.is_none() && payments.iter().any(|p| p.method == "cash") {
         return Err(bad(NO_SHIFT));
     }
@@ -468,18 +483,18 @@ pub async fn pay(
         .bind(p.received)
         .bind(p.change)
         .bind(current.id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     }
     // Trừ kho theo công thức, cùng transaction (Q5, Q26): lỗi thì thanh toán không thành công.
-    stock::deduct_for_order(&mut tx, &current, id, order.shop_id).await?;
+    stock::deduct_for_order(tx, current, id, order.shop_id).await?;
     if new_lines > 0 {
         sqlx::query(
             "UPDATE order_lines SET status = 'sent', sent_at = now(), updated_at = now() \
              WHERE order_id = $1 AND status = 'new'",
         )
         .bind(id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     }
     sqlx::query(
@@ -488,11 +503,9 @@ pub async fn pay(
     )
     .bind(id)
     .bind(current.id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    let dto = fetch_order(&mut tx, id).await?;
-    tx.commit().await?;
-    Ok(Json(dto))
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -520,6 +533,11 @@ pub async fn void_order(
     match order.status.as_str() {
         "paid" => {}
         "open" => return Err(bad("Đơn chưa thanh toán: dùng huỷ đơn thay vì huỷ hoá đơn.")),
+        "merged" => {
+            return Err(AppError::Conflict(
+                "Đơn đã gộp vào đơn khác, không có hoá đơn để huỷ.".to_owned(),
+            ))
+        }
         _ => return Err(AppError::Conflict("Đơn đã huỷ.".to_owned())),
     }
     if order.version != body.version {

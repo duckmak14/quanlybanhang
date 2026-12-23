@@ -120,6 +120,11 @@ export const endpoints = {
     discount: (id: string) => `/api/orders/${id}/discount`,
     move: (id: string) => `/api/orders/${id}/move`,
     cancel: (id: string) => `/api/orders/${id}/cancel`,
+    /** Gộp đơn khác vào đơn này; tách / chuyển món; trả riêng một phần. */
+    merge: (id: string) => `/api/orders/${id}/merge`,
+    split: (id: string) => `/api/orders/${id}/split`,
+    splitPreview: (id: string) => `/api/orders/${id}/split-preview`,
+    splitPay: (id: string) => `/api/orders/${id}/split-pay`,
     pay: (id: string) => `/api/orders/${id}/pay`,
     /** Huỷ hoá đơn đã trả (hoàn tiền). */
     void: (id: string) => `/api/orders/${id}/void`,

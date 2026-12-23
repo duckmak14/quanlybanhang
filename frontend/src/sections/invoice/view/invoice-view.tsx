@@ -53,6 +53,7 @@ const STATUS_COLORS: Record<OrderStatus, 'success' | 'error' | 'default' | 'info
   paid: 'success',
   voided: 'error',
   cancelled: 'default',
+  merged: 'default',
 };
 
 type Filter = 'all' | Exclude<OrderStatus, 'open'>;

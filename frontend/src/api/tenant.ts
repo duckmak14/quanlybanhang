@@ -59,6 +59,7 @@ import type {
   ReportLosses,
   PayMonthList,
   PayrollIssue,
+  OrderLinePick,
   ShiftTemplate,
   StockMovement,
   ShopTimesheet,
@@ -81,6 +82,7 @@ import type {
   DeliveryChannel,
   ReportChannelRow,
   ReportPaymentRow,
+  OrderSplitPreview,
   ReportGranularity,
   EmployeeAllowance,
   WithTemporaryPassword,
@@ -485,6 +487,62 @@ export async function moveOrder(id: string, version: number, tableId: string) {
 /** Huỷ đơn chưa trả. Có món đã gửi: Quản lý trở lên, bắt buộc lý do. */
 export async function cancelOrder(id: string, version: number, reason?: string) {
   const res = await axios.post<Order>(endpoints.orders.cancel(id), { version, reason });
+  return res.data;
+}
+
+// ----------------------------------------------------------------------
+// Gộp bàn, tách / chuyển món, trả riêng (docs/plans/orders-2b.md, T1). `version` lệch ở bất kỳ đơn nào → 409.
+
+/**
+ * Gộp đơn `from` vào đơn `id`; trả đơn đích. Cả hai phải là đơn tại chỗ đang mở, cùng quán, không giảm giá cả đơn.
+ * Đơn `from` thành `merged`, bàn của nó trống.
+ */
+export async function mergeOrder(
+  id: string,
+  version: number,
+  from: { fromOrderId: string; fromVersion: number }
+) {
+  const res = await axios.post<Order>(endpoints.orders.merge(id), { version, ...from });
+  return res.data;
+}
+
+/** Nơi nhận món: bàn trống (tạo đơn mới) hoặc đơn đang mở (cả hai đơn không được giảm giá cả đơn). */
+export type SplitTarget = { tableId: string } | { toOrderId: string; toVersion: number };
+
+/** Tách / chuyển món; trả đơn gốc sau khi tách. Đơn gốc phải còn ít nhất một món. */
+export async function splitOrder(
+  id: string,
+  version: number,
+  lines: OrderLinePick[],
+  target: SplitTarget
+) {
+  const res = await axios.post<Order>(endpoints.orders.split(id), { version, lines, ...target });
+  return res.data;
+}
+
+/** Tính trước tiền phần tách và phần còn lại, không ghi gì. Đơn đang mở hoặc đã thanh toán. */
+export async function previewSplitOrder(id: string, version: number, lines: OrderLinePick[]) {
+  const res = await axios.post<OrderSplitPreview>(endpoints.orders.splitPreview(id), {
+    version,
+    lines,
+  });
+  return res.data;
+}
+
+/**
+ * Trả riêng: tách món đã chọn và thu tiền luôn; trả đơn **mới** đã thanh toán (để in), đơn gốc vẫn mở — cần tải lại.
+ * `expectedTotal` = `taken.total` của `previewSplitOrder`; khác số server tính → 409.
+ */
+export async function splitPayOrder(
+  id: string,
+  input: {
+    version: number;
+    lines: OrderLinePick[];
+    expectedTotal: number;
+    payments: PaymentInput[];
+  }
+) {
+  const res = await axios.post<Order>(endpoints.orders.splitPay(id), input);
   return res.data;
 }
 

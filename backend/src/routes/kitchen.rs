@@ -2,7 +2,7 @@
 //!
 //! - Mọi người ở quán (`require_shop`, `Work`).
 //! - Chỉ đơn `open` / `paid`: huỷ đơn (`cancelled`) / huỷ hoá đơn (`voided`) giữ nguyên trạng thái dòng món (T2), nên
-//!   phải lọc theo trạng thái đơn.
+//!   phải lọc theo trạng thái đơn. Đơn gộp (`merged`) không còn món chờ: món đã chuyển sang đơn đích.
 //! - Đánh dấu xong **không** gửi / không tăng `version` của đơn: bếp không tranh với thu ngân (Q4). Trạng thái món
 //!   không đổi tiền, không đổi việc sửa được của đơn; màn Bán hàng tự tải lại nên vẫn thấy món xong.
 //! - Khoá đơn `FOR SHARE` khi đổi trạng thái món: chờ thao tác đang khoá đơn (`FOR UPDATE`: huỷ món, trả tiền, huỷ đơn)
@@ -167,6 +167,11 @@ async fn lock_for_kitchen(tx: &mut Tx, current: &CurrentUser, id: Uuid) -> AppRe
         .await?
         .ok_or_else(|| AppError::NotFound(NOT_FOUND.to_owned()))?;
     require_shop(tx, current, order.0, ShopAccess::Work).await?;
+    if order.1 == "merged" {
+        return Err(AppError::Conflict(
+            "Đơn đã gộp vào đơn khác. Tải lại màn Bếp.".to_owned(),
+        ));
+    }
     if order.1 != "open" && order.1 != "paid" {
         return Err(AppError::Conflict("Đơn đã huỷ.".to_owned()));
     }

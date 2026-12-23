@@ -8209,3 +8209,775 @@ async fn payroll_lock_reopen_and_pay_do_not_race() {
     reopening.commit().await.unwrap();
     assert_code(pay.await.unwrap(), StatusCode::CONFLICT, "payroll_not_locked");
 }
+
+// ----------------------------------------------------------------------
+// Gộp bàn, tách / chuyển món, trả riêng (docs/plans/orders-2b.md, việc T1).
+
+/// Món trong đơn: `(size, tuỳ chọn thêm, số lượng)`.
+fn dish(menu: &OrderMenu, variant: &str, extra: Option<&str>, quantity: i64) -> Value {
+    let mut options = vec![menu.sugar.as_str()];
+    options.extend(extra);
+    json!({ "itemId": menu.item, "variantId": variant, "optionIds": options, "quantity": quantity })
+}
+
+async fn table_order(ctx: &Ctx, token: &str, shop: &str, table: &str, lines: Vec<Value>) -> Value {
+    let (status, order) = open_order(
+        ctx,
+        token,
+        shop,
+        json!({ "type": "dine_in", "tableId": table, "lines": lines }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{order}");
+    order
+}
+
+/// Gọi `action` và bắt buộc thành công.
+async fn ok_action(ctx: &Ctx, token: &str, order: &Value, action: &str, mut body: Value) -> Value {
+    body["version"] = order["version"].clone();
+    let (status, res) = order_action(ctx, token, order, action, body).await;
+    assert_eq!(status, StatusCode::OK, "{action}: {res}");
+    res
+}
+
+async fn get_order(ctx: &Ctx, token: &str, order: &Value) -> Value {
+    let (status, res) = get(ctx, token, &format!("/api/orders/{}", order["id"].as_str().unwrap())).await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    res
+}
+
+async fn open_orders(ctx: &Ctx, token: &str, shop: &str) -> Vec<Value> {
+    let (status, res) = shop_get(ctx, token, shop, "orders?status=open").await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    res.as_array().unwrap().clone()
+}
+
+fn picks(lines: &[(&Value, i64)]) -> Value {
+    lines
+        .iter()
+        .map(|(l, q)| json!({ "lineId": l["id"], "quantity": q }))
+        .collect()
+}
+
+#[tokio::test]
+async fn split_to_free_table_shares_discount() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let staff = user_token(&ctx, &a, "nv1", "Staff", vec![&shop]).await;
+    let manager = user_token(&ctx, &a, "ql1", "Manager", vec![&shop]).await;
+    let mut tables = Vec::new();
+    for name in ["Bàn 1", "Bàn 2", "Bàn 3"] {
+        tables.push(new_table(&ctx, &a, &shop, name).await);
+    }
+
+    // Ví dụ mục 3: 2 × 35.000 + 60.000 = 130.000, giảm cả đơn 13.000.
+    let order = table_order(
+        &ctx,
+        &manager,
+        &shop,
+        &tables[0],
+        vec![
+            dish(&menu, &menu.m, Some(&menu.pearl), 2),
+            dish(&menu, &menu.m, None, 2),
+        ],
+    )
+    .await;
+    let order = ok_action(&ctx, &staff, &order, "send", json!({})).await;
+    let order = ok_action(
+        &ctx,
+        &manager,
+        &order,
+        "discount",
+        json!({ "kind": "amount", "value": 13000, "reason": "Khách quen" }),
+    )
+    .await;
+    assert_eq!(order["total"], 117000);
+    let tea = order["lines"][0].clone();
+    let rice = order["lines"][1].clone();
+    // Đổi giá thực đơn sau khi gọi: tách không tính lại giá.
+    let mut tx = db::tenant_tx(&ctx.pool, a.id).await.unwrap();
+    sqlx::query("UPDATE item_variants SET price = price + 9000")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    // Xem trước: đúng số, không ghi gì.
+    let preview = ok_action(
+        &ctx,
+        &staff,
+        &order,
+        "split-preview",
+        json!({ "lines": picks(&[(&tea, 1)]) }),
+    )
+    .await;
+    assert_eq!(
+        preview,
+        json!({ "taken": { "subtotal": 35000, "discountAmount": 3500, "total": 31500 },
+                "remaining": { "subtotal": 95000, "discountAmount": 9500, "total": 85500 } })
+    );
+    assert_eq!(get_order(&ctx, &staff, &order).await, order);
+
+    // Chọn sai: 400; món không có trong đơn: 404; `version` lệch: 409.
+    let v = order["version"].clone();
+    for (lines, expected) in [
+        (json!([]), StatusCode::BAD_REQUEST),
+        (picks(&[(&tea, 1), (&tea, 1)]), StatusCode::BAD_REQUEST),
+        (picks(&[(&tea, 0)]), StatusCode::BAD_REQUEST),
+        (picks(&[(&tea, 3)]), StatusCode::BAD_REQUEST),
+        (picks(&[(&tea, 2), (&rice, 2)]), StatusCode::BAD_REQUEST),
+        (
+            json!([{ "lineId": Uuid::new_v4(), "quantity": 1 }]),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        for (action, body) in [
+            ("split-preview", json!({ "version": v, "lines": lines })),
+            ("split", json!({ "version": v, "lines": lines, "tableId": tables[1] })),
+            (
+                "split-pay",
+                json!({ "version": v, "lines": lines, "expectedTotal": 1, "payments": [] }),
+            ),
+        ] {
+            let (status, res) = order_action(&ctx, &staff, &order, action, body).await;
+            assert_eq!(status, expected, "{action} {lines}: {res}");
+        }
+    }
+    let one_tea = picks(&[(&tea, 1)]);
+    for (body, expected) in [
+        (json!({ "version": 1, "tableId": tables[1] }), StatusCode::CONFLICT),
+        (json!({ "version": v }), StatusCode::BAD_REQUEST),
+        (
+            json!({ "version": v, "tableId": tables[1], "toOrderId": order["id"], "toVersion": v }),
+            StatusCode::BAD_REQUEST,
+        ),
+        // Bàn của chính đơn / bàn đang có đơn.
+        (json!({ "version": v, "tableId": tables[0] }), StatusCode::CONFLICT),
+        (
+            json!({ "version": v, "tableId": Uuid::new_v4() }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let mut body = body;
+        body["lines"] = one_tea.clone();
+        let (status, res) = order_action(&ctx, &staff, &order, "split", body).await;
+        assert_eq!(status, expected, "{res}");
+    }
+    assert_eq!(get_order(&ctx, &staff, &order).await, order);
+
+    // Nhân viên tách 1 trà sang bàn trống: đơn mới giữ giờ gửi, người gọi, giá; tổng hai đơn không đổi.
+    let left = ok_action(
+        &ctx,
+        &staff,
+        &order,
+        "split",
+        json!({ "lines": one_tea, "tableId": tables[1] }),
+    )
+    .await;
+    assert_eq!(left["id"], order["id"]);
+    assert_eq!((&left["total"], &left["discountValue"]), (&json!(85500), &json!(9500)));
+    assert_eq!(left["version"], json!(v.as_i64().unwrap() + 1));
+    assert_eq!(left["lines"][0]["quantity"], 1);
+    let new = open_orders(&ctx, &staff, &shop)
+        .await
+        .into_iter()
+        .find(|o| o["id"] != order["id"])
+        .unwrap();
+    assert_eq!(new["total"], 31500);
+    assert_eq!(new["discountReason"], "Khách quen");
+    assert_eq!(new["tableName"], "Bàn 2");
+    assert_eq!(new["splitFrom"], order["id"]);
+    assert_eq!(new["splitFromCode"], order["code"]);
+    assert_eq!(new["number"], json!(order["number"].as_i64().unwrap() + 1));
+    let moved = &new["lines"][0];
+    assert_ne!(moved["id"], tea["id"]);
+    for key in [
+        "unitPrice",
+        "status",
+        "sentAt",
+        "doneAt",
+        "createdBy",
+        "createdAt",
+        "options",
+        "stationId",
+    ] {
+        assert_eq!(moved[key], tea[key], "{key}");
+    }
+    assert_eq!(moved["returned"], false);
+    assert_eq!(audit_count(&ctx, &a, "order.split").await, 1);
+
+    // Giảm dòng theo số tiền: 60.000 giảm 10.001, tách 1 trong 2 → 5.000 + 5.001. Giảm cả đơn theo %: giữ nguyên %.
+    let left = ok_action(
+        &ctx,
+        &manager,
+        &left,
+        "discount",
+        json!({ "kind": "percent", "value": 10, "reason": "x" }),
+    )
+    .await;
+    let left = ok_action(
+        &ctx,
+        &manager,
+        &left,
+        "discount",
+        json!({ "lineId": rice["id"], "kind": "amount", "value": 10001, "reason": "Đổ" }),
+    )
+    .await;
+    let before = left["total"].as_i64().unwrap();
+    let left = ok_action(
+        &ctx,
+        &staff,
+        &left,
+        "split",
+        json!({ "lines": picks(&[(&rice, 1)]), "tableId": tables[2] }),
+    )
+    .await;
+    let third = open_orders(&ctx, &staff, &shop)
+        .await
+        .into_iter()
+        .find(|o| o["tableName"] == "Bàn 3")
+        .unwrap();
+    assert_eq!(third["lines"][0]["discountAmount"], 5000);
+    assert_eq!(third["lines"][0]["discountReason"], "Đổ");
+    assert_eq!(third["discountValue"], 10);
+    assert_eq!(third["total"], 22500);
+    assert_eq!(
+        find(&left["lines"], "id", rice["id"].as_str().unwrap())["discountAmount"],
+        5001
+    );
+    let after = left["total"].as_i64().unwrap() + 22500;
+    assert!((after - before).abs() <= 1, "{before} → {after}");
+}
+
+#[tokio::test]
+async fn merge_and_move_lines_between_tables() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let shop2 = new_shop(&ctx, &a, "Quán 2").await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let staff = user_token(&ctx, &a, "nv1", "Staff", vec![&shop]).await;
+    let staff2 = user_token(&ctx, &a, "nv2", "Staff", vec![&shop2]).await;
+    let manager = user_token(&ctx, &a, "ql1", "Manager", vec![&shop]).await;
+    let t3 = new_table(&ctx, &a, &shop, "Bàn 3").await;
+    let t5 = new_table(&ctx, &a, &shop, "Bàn 5").await;
+    let t7 = new_table(&ctx, &a, &shop, "Bàn 7").await;
+
+    // Bàn 5 có đủ bốn trạng thái: done, sent, void (huỷ một phần), new.
+    let from = table_order(
+        &ctx,
+        &staff,
+        &shop,
+        &t5,
+        vec![dish(&menu, &menu.m, None, 1), dish(&menu, &menu.l, None, 3)],
+    )
+    .await;
+    let from = ok_action(&ctx, &staff, &from, "send", json!({})).await;
+    let done_id = from["lines"][0]["id"].as_str().unwrap().to_owned();
+    let (status, _) = line_done(&ctx, &staff, &from, &done_id, true).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let void_path = format!("lines/{}/void", from["lines"][1]["id"].as_str().unwrap());
+    let from = ok_action(
+        &ctx,
+        &manager,
+        &from,
+        &void_path,
+        json!({ "reason": "Hết", "quantity": 1 }),
+    )
+    .await;
+    let from = ok_action(
+        &ctx,
+        &staff,
+        &from,
+        "lines",
+        json!({ "lines": [dish(&menu, &menu.m, Some(&menu.pearl), 1)] }),
+    )
+    .await;
+    assert_eq!(from["total"], 30000 + 80000 + 35000);
+    let to = table_order(&ctx, &staff, &shop, &t3, vec![dish(&menu, &menu.m, None, 1)]).await;
+
+    let body = |to: &Value, from: &Value| json!({ "version": to["version"], "fromOrderId": from["id"], "fromVersion": from["version"] });
+    // Chính nó, đơn mang đi: 400. Đơn quán khác: 404. Người quán khác: 404. `version` lệch ở một trong hai đơn: 409.
+    let takeaway = takeaway_order(&ctx, &staff, &shop, &menu).await;
+    let (_, other_shop) = open_order(&ctx, &a.owner_token, &shop2, json!({ "type": "dine_in" })).await;
+    let mut stale_from = body(&to, &from);
+    stale_from["fromVersion"] = json!(1);
+    let mut stale_to = body(&to, &from);
+    stale_to["version"] = json!(99);
+    let owner = a.owner_token.as_str();
+    for (token, input, expected) in [
+        (owner, body(&to, &to), StatusCode::BAD_REQUEST),
+        (owner, body(&to, &takeaway), StatusCode::BAD_REQUEST),
+        (owner, body(&to, &other_shop), StatusCode::NOT_FOUND),
+        (&staff2, body(&to, &from), StatusCode::NOT_FOUND),
+        (owner, stale_from, StatusCode::CONFLICT),
+        (owner, stale_to, StatusCode::CONFLICT),
+    ] {
+        let (status, res) = order_action(&ctx, token, &to, "merge", input).await;
+        assert_eq!(status, expected, "{res}");
+    }
+
+    // Q5: một trong hai đơn giảm giá cả đơn thì chặn cả gộp lẫn chuyển món.
+    let discount = json!({ "kind": "percent", "value": 10, "reason": "x" });
+    let to_off = ok_action(&ctx, &manager, &to, "discount", discount).await;
+    let pick = json!([{ "lineId": done_id, "quantity": 1 }]);
+    for (target, source) in [(&to_off, &from), (&from, &to_off)] {
+        let (status, res) = order_action(&ctx, &staff, target, "merge", body(target, source)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+        let (status, res) = order_action(
+            &ctx,
+            &staff,
+            source,
+            "split",
+            json!({ "version": source["version"], "lines": pick, "toOrderId": target["id"],
+                    "toVersion": target["version"] }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+        assert!(res["message"].as_str().unwrap().contains("giảm giá"), "{res}");
+    }
+    let to = ok_action(&ctx, &manager, &to_off, "discount", json!({ "kind": null })).await;
+
+    // Chuyển 1 món xong sang bàn 3 (đơn đang mở): tổng hai đơn không đổi, giữ trạng thái.
+    let from_total = from["total"].as_i64().unwrap() + to["total"].as_i64().unwrap();
+    let (status, _) = order_action(
+        &ctx,
+        &staff,
+        &from,
+        "split",
+        json!({ "version": from["version"], "lines": pick, "toOrderId": to["id"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let from = ok_action(
+        &ctx,
+        &staff,
+        &from,
+        "split",
+        json!({ "lines": pick, "toOrderId": to["id"], "toVersion": to["version"] }),
+    )
+    .await;
+    let to = get_order(&ctx, &staff, &to).await;
+    assert_eq!(
+        from["total"].as_i64().unwrap() + to["total"].as_i64().unwrap(),
+        from_total
+    );
+    let done_line = find(&to["lines"], "id", &done_id).clone();
+    assert_eq!(done_line["status"], "done");
+
+    // Gộp bàn 5 vào bàn 3.
+    let merged = ok_action(
+        &ctx,
+        &staff,
+        &to,
+        "merge",
+        json!({ "fromOrderId": from["id"], "fromVersion": from["version"] }),
+    )
+    .await;
+    assert_eq!(merged["id"], to["id"]);
+    assert_eq!(merged["total"], from_total);
+    assert_eq!(merged["mergedTables"], json!(["Bàn 5"]));
+    assert_eq!(merged["lines"].as_array().unwrap().len(), 4);
+    for l in from["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["status"] != "void")
+    {
+        let mut expected = l.clone();
+        expected["orderId"] = to["id"].clone();
+        assert_eq!(find(&merged["lines"], "id", l["id"].as_str().unwrap()), &expected);
+    }
+    let source = get_order(&ctx, &manager, &from).await;
+    assert_eq!(source["status"], "merged");
+    assert_eq!(source["mergedInto"], to["id"]);
+    assert_eq!(source["mergedIntoCode"], to["code"]);
+    assert_eq!((&source["total"], &source["amountDue"]), (&json!(0), &json!(0)));
+    // Dòng đã huỷ ở lại đơn nguồn.
+    assert_eq!(source["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(source["lines"][0]["status"], "void");
+    assert_eq!(audit_count(&ctx, &a, "order.merge").await, 1);
+
+    // Màn Bếp: món chờ hiện ở bàn 3, không gửi lại món chưa gửi.
+    let (_, k) = kitchen(&ctx, &staff, &shop, &menu.station).await;
+    assert_eq!(k["pending"].as_array().unwrap().len(), 1, "{k}");
+    assert_eq!(k["pending"][0]["tableName"], "Bàn 3");
+    assert_eq!(k["pending"][0]["lines"][0]["quantity"], 2);
+    assert_eq!(k["done"][0]["tableName"], "Bàn 3");
+
+    // Đơn đã gộp: không sửa, không gộp tiếp, không huỷ hoá đơn, không đánh dấu xong được.
+    let v = source["version"].clone();
+    for (action, extra) in [
+        ("send", json!({})),
+        ("cancel", json!({ "reason": "x" })),
+        ("void", json!({ "reason": "x" })),
+        ("split-preview", json!({ "lines": pick })),
+        ("done", json!({ "stationId": menu.station })),
+        (
+            "merge",
+            json!({ "fromOrderId": to["id"], "fromVersion": merged["version"] }),
+        ),
+    ] {
+        let mut input = extra;
+        input["version"] = v.clone();
+        let (status, res) = order_action(&ctx, &manager, &source, action, input).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{action}: {res}");
+    }
+
+    // Bàn 5 trống ngay: mở đơn mới, gộp bàn 3 vào đó → nhớ cả chuỗi bàn đã gộp.
+    let again = table_order(&ctx, &staff, &shop, &t5, vec![]).await;
+    let chain = ok_action(
+        &ctx,
+        &staff,
+        &again,
+        "merge",
+        json!({ "fromOrderId": merged["id"], "fromVersion": merged["version"] }),
+    )
+    .await;
+    assert_eq!(chain["total"], from_total);
+    assert_eq!(chain["mergedTables"], json!(["Bàn 5", "Bàn 3"]));
+    table_order(&ctx, &staff, &shop, &t7, vec![]).await;
+
+    // Trả tiền: báo cáo chỉ tính một lần, đơn gộp không phải đơn huỷ; lịch sử có hiện đơn gộp.
+    let chain = ok_action(&ctx, &staff, &chain, "send", json!({})).await;
+    ok_action(
+        &ctx,
+        &staff,
+        &chain,
+        "pay",
+        json!({ "payments": [{ "method": "transfer", "amount": from_total }] }),
+    )
+    .await;
+    let today = business_today(&ctx, &a).await;
+    let (status, summary) = report(&ctx, owner, &format!("summary?from={today}&to={today}&shopId={shop}")).await;
+    assert_eq!(status, StatusCode::OK, "{summary}");
+    let row = find(&summary["byShop"], "shopId", &shop);
+    assert_eq!(row["revenue"], from_total);
+    assert_eq!(row["orders"], 1);
+    assert_eq!(row["cancelledOrders"], 0);
+    assert_eq!(row["voidedOrders"], 0);
+    let (_, losses) = report(&ctx, owner, &format!("losses?from={today}&to={today}&shopId={shop}")).await;
+    assert_eq!(losses["cancelledOrders"], json!([]));
+    assert_eq!(losses["voidedLines"].as_array().unwrap().len(), 1, "{losses}");
+    let (_, history) = shop_get(&ctx, &manager, &shop, "orders/history").await;
+    let statuses: Vec<&str> = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses.iter().filter(|s| **s == "merged").count(), 2, "{statuses:?}");
+}
+
+/// Hai máy gộp chéo (A vào B, B vào A) cùng lúc: đúng một bên được, không treo, không lỗi 500.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cross_merge_does_not_deadlock() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    for _ in 0..6 {
+        let mut orders = Vec::new();
+        for quantity in [1, 2] {
+            let (_, o) = open_order(
+                &ctx,
+                &a.owner_token,
+                &shop,
+                json!({ "type": "dine_in", "lines": [dish(&menu, &menu.m, None, quantity)] }),
+            )
+            .await;
+            orders.push(o);
+        }
+        let merge = |to: &Value, from: &Value| {
+            let (to, from) = (to.clone(), from.clone());
+            let ctx = &ctx;
+            let token = a.owner_token.as_str();
+            async move {
+                order_action(
+                    ctx,
+                    token,
+                    &to,
+                    "merge",
+                    json!({ "version": to["version"], "fromOrderId": from["id"], "fromVersion": from["version"] }),
+                )
+                .await
+            }
+        };
+        let (x, y) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            tokio::join!(merge(&orders[0], &orders[1]), merge(&orders[1], &orders[0]))
+        })
+        .await
+        .expect("gộp chéo bị treo");
+        let mut statuses = [x.0.as_u16(), y.0.as_u16()];
+        statuses.sort();
+        assert_eq!(statuses, [200, 409], "{} / {}", x.1, y.1);
+        let winner = if x.0 == StatusCode::OK { x.1 } else { y.1 };
+        assert_eq!(winner["total"], 90000);
+    }
+}
+
+#[tokio::test]
+async fn split_pay_part_of_table() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let shop = first_shop(&ctx, &a).await;
+    let menu = seed_order_menu(&ctx, &a).await;
+    let staff = user_token(&ctx, &a, "nv1", "Staff", vec![&shop]).await;
+    let manager = user_token(&ctx, &a, "ql1", "Manager", vec![&shop]).await;
+    let table = new_table(&ctx, &a, &shop, "Bàn 1").await;
+    let milk = new_ingredient(&ctx, &a, "Sữa", "ml").await;
+    let (status, _) = owner_call(
+        &ctx,
+        &a,
+        Method::PUT,
+        &format!("/api/variants/{}/recipe", menu.m),
+        Some(json!({ "lines": [{ "ingredientId": milk, "quantity": 100 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    receive(&ctx, &manager, &shop, &milk, 1000, 30000).await;
+
+    // 3 M đã gửi (giảm 10.000 đ), rồi gọi thêm 1 L chưa gửi.
+    let order = table_order(&ctx, &staff, &shop, &table, vec![dish(&menu, &menu.m, None, 3)]).await;
+    let order = ok_action(&ctx, &staff, &order, "send", json!({})).await;
+    let tea = order["lines"][0].clone();
+    let order = ok_action(
+        &ctx,
+        &manager,
+        &order,
+        "discount",
+        json!({ "lineId": tea["id"], "kind": "amount", "value": 10000, "reason": "x" }),
+    )
+    .await;
+    let order = ok_action(
+        &ctx,
+        &staff,
+        &order,
+        "lines",
+        json!({ "lines": [dish(&menu, &menu.l, None, 1)] }),
+    )
+    .await;
+    assert_eq!(order["total"], 120000);
+    let unsent = order["lines"][1].clone();
+
+    // Lỗi ở mọi bước (món chưa gửi, sai tổng, lệch tiền đã hiện, tiền mặt chưa mở ca): không có gì thay đổi.
+    let v = order["version"].clone();
+    let transfer = |amount: i64| json!([{ "method": "transfer", "amount": amount }]);
+    for (line, version, expected_total, payments, expected) in [
+        (&unsent, v.clone(), 40000, transfer(40000), StatusCode::BAD_REQUEST),
+        (&tea, v.clone(), 26667, transfer(26666), StatusCode::BAD_REQUEST),
+        (&tea, v.clone(), 26666, transfer(26666), StatusCode::CONFLICT),
+        (&tea, json!(1), 26667, transfer(26667), StatusCode::CONFLICT),
+        (
+            &tea,
+            v.clone(),
+            26667,
+            json!([{ "method": "cash", "amount": 26667 }]),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (status, res) = order_action(
+            &ctx,
+            &staff,
+            &order,
+            "split-pay",
+            json!({ "version": version, "lines": picks(&[(line, 1)]), "expectedTotal": expected_total,
+                    "payments": payments }),
+        )
+        .await;
+        assert_eq!(status, expected, "{res}");
+    }
+    assert_eq!(open_orders(&ctx, &staff, &shop).await, vec![order.clone()]);
+    let (_, history) = shop_get(&ctx, &manager, &shop, "orders/history").await;
+    assert_eq!(history, json!([]));
+    assert_eq!(qty_value(&ctx, &a, &shop, &milk).await, (1000, 30000));
+    assert_eq!(audit_count(&ctx, &a, "order.split_pay").await, 0);
+
+    // Nhân viên thu riêng 1 M (26.667 đ): đơn mới đã trả ở cùng bàn, đơn gốc vẫn mở, món chưa gửi không cản.
+    let (status, _) = shop_post(&ctx, &staff, &shop, "shift/open", json!({ "openingCash": 0 })).await;
+    assert_eq!(status, StatusCode::OK);
+    let pay_one = json!({ "lines": picks(&[(&tea, 1)]), "expectedTotal": 26667,
+        "payments": [{ "method": "cash", "amount": 6667, "received": 10000 }, { "method": "transfer", "amount": 20000 }] });
+    let paid = ok_action(&ctx, &staff, &order, "split-pay", pay_one).await;
+    assert_eq!(paid["status"], "paid");
+    assert_eq!(paid["total"], 26667);
+    assert_eq!(paid["tableId"], order["tableId"]);
+    assert_eq!(paid["splitFromCode"], order["code"]);
+    assert_eq!(paid["number"], json!(order["number"].as_i64().unwrap() + 1));
+    assert_eq!(paid["payments"].as_array().unwrap().len(), 2);
+    assert_eq!(paid["payments"][0]["change"], 3333);
+    assert_eq!(paid["lines"][0]["sentAt"], tea["sentAt"]);
+    let left = get_order(&ctx, &staff, &order).await;
+    assert_eq!((&left["status"], &left["total"]), (&json!("open"), &json!(93333)));
+    assert_eq!(left["lines"][0]["quantity"], 2);
+    assert_eq!(left["lines"][1]["status"], "new");
+    assert_eq!(left["payments"], json!([]));
+    // Chỉ trừ kho phần đã trả; bếp vẫn chờ đủ 3 ly.
+    assert_eq!(qty_value(&ctx, &a, &shop, &milk).await, (900, 27000));
+    let (_, k) = kitchen(&ctx, &staff, &shop, &menu.station).await;
+    let waiting: i64 = k["pending"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["lines"][0]["quantity"].as_i64().unwrap())
+        .sum();
+    assert_eq!(waiting, 3);
+    assert_eq!(audit_count(&ctx, &a, "order.split_pay").await, 1);
+
+    // Trả nốt phần còn lại: kho và doanh thu cộng lại đúng như một đơn.
+    let left = ok_action(&ctx, &staff, &left, "send", json!({})).await;
+    let rest = ok_action(&ctx, &staff, &left, "pay", json!({ "payments": transfer(93333) })).await;
+    assert_eq!(qty_value(&ctx, &a, &shop, &milk).await, (700, 21000));
+    let today = business_today(&ctx, &a).await;
+    let revenue = |body: &Value| find(&body["byShop"], "shopId", &shop)["revenue"].clone();
+    let path = format!("summary?from={today}&to={today}&shopId={shop}");
+    let (_, summary) = report(&ctx, &a.owner_token, &path).await;
+    assert_eq!(revenue(&summary), 120000);
+
+    // Huỷ hoá đơn trả riêng: hoàn đúng tiền và kho của phần đó, không đụng đơn gốc.
+    let voided = ok_action(&ctx, &manager, &paid, "void", json!({ "reason": "Nhầm" })).await;
+    let refunds: Vec<(&str, i64)> = voided["payments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["kind"] == "refund")
+        .map(|p| (p["method"].as_str().unwrap(), p["amount"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(refunds, vec![("cash", 6667), ("transfer", 20000)]);
+    assert_eq!(qty_value(&ctx, &a, &shop, &milk).await, (800, 24000));
+    let (_, shift) = shop_get(&ctx, &manager, &shop, "shift").await;
+    assert_eq!(shift["expectedCash"], 0);
+    assert_eq!(get_order(&ctx, &manager, &rest).await["status"], "paid");
+    ok_action(&ctx, &manager, &rest, "void", json!({ "reason": "Nhầm" })).await;
+    assert_eq!(qty_value(&ctx, &a, &shop, &milk).await, (1000, 30000));
+    let (_, summary) = report(&ctx, &a.owner_token, &path).await;
+    assert_eq!(revenue(&summary), 0);
+
+    // Đơn không bàn: món chưa gửi được trả riêng rồi tự gửi bếp; phần còn lại vẫn chưa gửi. Giao hàng giữ kênh.
+    let (_, delivery) = open_order(
+        &ctx,
+        &staff,
+        &shop,
+        json!({ "type": "delivery", "channel": "grab", "channelRef": "GF-1", "customerNote": "Lan",
+                "lines": [dish(&menu, &menu.l, None, 2)] }),
+    )
+    .await;
+    let paid = ok_action(
+        &ctx,
+        &staff,
+        &delivery,
+        "split-pay",
+        json!({ "lines": picks(&[(&delivery["lines"][0], 1)]), "expectedTotal": 40000,
+                "payments": [{ "method": "delivery_app", "amount": 40000 }] }),
+    )
+    .await;
+    assert_eq!(paid["lines"][0]["status"], "sent");
+    assert_eq!(
+        (&paid["channel"], &paid["channelRef"], &paid["customerNote"]),
+        (&json!("grab"), &json!("GF-1"), &json!("Lan"))
+    );
+    assert_eq!(get_order(&ctx, &staff, &delivery).await["lines"][0]["status"], "new");
+}
+
+#[tokio::test]
+async fn merge_and_split_are_isolated() {
+    let Some(ctx) = setup().await else { return };
+    let a = new_tenant(&ctx).await;
+    let b = new_tenant(&ctx).await;
+    let mut seeded = Vec::new();
+    for t in [&a, &b] {
+        let shop = first_shop(&ctx, t).await;
+        let menu = seed_order_menu(&ctx, t).await;
+        let table = new_table(&ctx, t, &shop, "Bàn 1").await;
+        let free = new_table(&ctx, t, &shop, "Bàn 2").await;
+        let order = table_order(&ctx, &t.owner_token, &shop, &table, vec![dish(&menu, &menu.m, None, 2)]).await;
+        seeded.push((order, free));
+    }
+    let (order_a, table_a) = &seeded[0];
+    let (order_b, table_b) = &seeded[1];
+    let bt = b.owner_token.as_str();
+    let one = |o: &Value| picks(&[(&o["lines"][0], 1)]);
+
+    // Đơn của A ở đường dẫn: 404 ở mọi API mới.
+    for (action, body) in [
+        (
+            "merge",
+            json!({ "version": 1, "fromOrderId": order_b["id"], "fromVersion": 1 }),
+        ),
+        (
+            "split",
+            json!({ "version": 1, "lines": one(order_a), "tableId": table_b }),
+        ),
+        ("split-preview", json!({ "version": 1, "lines": one(order_a) })),
+        (
+            "split-pay",
+            json!({ "version": 1, "lines": one(order_a), "expectedTotal": 30000,
+                    "payments": [{ "method": "transfer", "amount": 30000 }] }),
+        ),
+    ] {
+        let (status, res) = order_action(&ctx, bt, order_a, action, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{action}: {res}");
+    }
+    // Đơn, món, bàn của A trong thân yêu cầu vào đơn của B.
+    for (action, body, expected) in [
+        (
+            "merge",
+            json!({ "version": 1, "fromOrderId": order_a["id"], "fromVersion": 1 }),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "split",
+            json!({ "version": 1, "lines": one(order_b), "toOrderId": order_a["id"], "toVersion": 1 }),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "split",
+            json!({ "version": 1, "lines": one(order_a), "tableId": table_b }),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "split",
+            json!({ "version": 1, "lines": one(order_b), "tableId": table_a }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (status, res) = order_action(&ctx, bt, order_b, action, body).await;
+        assert_eq!(status, expected, "{action}: {res}");
+    }
+    assert_eq!(&get_order(&ctx, &a.owner_token, order_a).await, order_a);
+    assert_eq!(&get_order(&ctx, bt, order_b).await, order_b);
+
+    // Ràng buộc DB: trạng thái lạ, `merged` thiếu đơn đích, đơn đích của cửa hàng khác, `returned` mà chưa huỷ.
+    let id = |o: &Value| o["id"].as_str().unwrap().parse::<Uuid>().unwrap();
+    for (sql, arg) in [
+        (
+            "UPDATE orders SET status = 'xyz' WHERE id = $1 AND $2::uuid IS NOT NULL",
+            id(order_b),
+        ),
+        (
+            "UPDATE orders SET status = 'merged' WHERE id = $1 AND $2::uuid IS NOT NULL",
+            id(order_b),
+        ),
+        ("UPDATE orders SET merged_into = $2 WHERE id = $1", id(order_a)),
+        (
+            "UPDATE orders SET status = 'merged', merged_into = $2 WHERE id = $1",
+            id(order_a),
+        ),
+        (
+            "UPDATE orders SET status = 'merged', merged_into = $2 WHERE id = $1",
+            id(order_b),
+        ),
+        ("UPDATE orders SET split_from = $2 WHERE id = $1", id(order_a)),
+        (
+            "UPDATE order_lines SET returned = true WHERE order_id = $1 AND $2::uuid IS NOT NULL",
+            id(order_b),
+        ),
+    ] {
+        let mut tx = db::tenant_tx(&ctx.pool, b.id).await.unwrap();
+        let res = sqlx::query(sql).bind(id(order_b)).bind(arg).execute(&mut *tx).await;
+        assert!(res.is_err(), "{sql}");
+        tx.rollback().await.unwrap();
+    }
+}
