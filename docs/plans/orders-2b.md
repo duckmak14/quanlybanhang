@@ -1,6 +1,6 @@
 # Plan: Giai đoạn 2b — Gộp / tách bàn, tách hoá đơn, trả lại món
 
-Trạng thái: **chờ duyệt** (câu hỏi mục 1). Nhánh `feat/orders-2b` (tách từ `main` @ `a303f99`). Nền: [`orders.md`](orders.md)
+Trạng thái: **đã duyệt 23/12/2026** (Q1–Q16 theo mặc định). Nhánh `feat/orders-2b` (tách từ `main` @ `a303f99`). Nền: [`orders.md`](orders.md)
 (Giai đoạn 2a), [`inventory.md`](inventory.md), [`reports.md`](reports.md). Thuộc lộ trình [`fnb.md`](fnb.md).
 
 ## 1. Câu hỏi cần chốt (➡️ là mặc định)
