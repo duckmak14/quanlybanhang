@@ -25,6 +25,8 @@ export type ReceiptJob = {
   order: Order;
   shop: Shop | undefined;
   kind: ReceiptKind;
+  /** Phiếu tạm tính chỉ gồm phần món trả riêng (`partialOrder`). */
+  partial?: boolean;
   /** Server báo lần in thứ hai trở đi → ghi "IN LẠI". */
   reprint: boolean;
   width: PaperWidth;
@@ -67,7 +69,7 @@ export function Receipt({
   job: Omit<ReceiptJob, 'width'> & { width?: PaperWidth };
   timezone: string | undefined;
 }) {
-  const { order, shop, kind, reprint } = job;
+  const { order, shop, kind, reprint, partial } = job;
   const width = job.width ?? 80;
   const time = (iso: string) =>
     new Date(iso).toLocaleString('vi-VN', {
@@ -116,6 +118,7 @@ export function Receipt({
         {shop?.phone && <div>ĐT: {shop.phone}</div>}
         {rule}
         <div style={{ fontWeight: 700, fontSize: '1.15em' }}>{title}</div>
+        {partial && <div style={{ fontWeight: 700 }}>PHẦN TRẢ RIÊNG</div>}
         {reprint && <div style={{ fontWeight: 700 }}>*** IN LẠI ***</div>}
         {showsNumber(order) && (
           <div style={{ fontWeight: 700, fontSize: '2em', lineHeight: 1.1 }}>#{order.number}</div>

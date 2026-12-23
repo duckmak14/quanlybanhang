@@ -10,6 +10,7 @@ import {
   revenueOf,
   parseMoney,
   methodsFor,
+  splitEvenly,
   showsNumber,
   totalChange,
   businessToday,
@@ -150,5 +151,26 @@ describe('in, lịch sử', () => {
     expect(businessToday(new Date('2026-12-17T22:00:00Z'), 'Asia/Ho_Chi_Minh', 4)).toBe(
       '2026-12-18'
     );
+  });
+});
+
+describe('chia đều', () => {
+  it('tiền lẻ dồn vào khoản đầu, tổng luôn đúng', () => {
+    expect(splitEvenly(100000, 3)).toEqual([33334, 33333, 33333]);
+    expect(splitEvenly(90000, 2)).toEqual([45000, 45000]);
+    for (let n = 2; n <= 10; n += 1) {
+      const shares = splitEvenly(123457, n)!;
+      expect(shares).toHaveLength(n);
+      expect(shares.reduce((a, b) => a + b, 0)).toBe(123457);
+      expect(shares[0]).toBeGreaterThanOrEqual(shares[1]);
+    }
+  });
+
+  it('không chia khi mỗi người chưa đủ 1 đ hoặc số người ngoài 2–10', () => {
+    expect(splitEvenly(3, 3)).toEqual([1, 1, 1]);
+    expect(splitEvenly(2, 3)).toBeNull();
+    expect(splitEvenly(0, 2)).toBeNull();
+    expect(splitEvenly(100000, 1)).toBeNull();
+    expect(splitEvenly(100000, 11)).toBeNull();
   });
 });

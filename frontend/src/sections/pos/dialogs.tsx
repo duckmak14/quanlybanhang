@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import Box from '@mui/material/Box';
 import Chip from '@mui/material/Chip';
@@ -46,13 +46,18 @@ import {
 // Dialog của màn Bán hàng. `onSubmit` trả `true` khi xong (cha đóng dialog); lỗi thì dialog giữ nguyên lựa chọn để gửi lại.
 
 /** Chạy `onSubmit`, khoá nút trong lúc chờ. */
-function useSubmitting() {
+export function useSubmitting() {
   const [busy, setBusy] = useState(false);
+  // Chặn cả lần bấm thứ hai tới trước khi nút kịp vẽ lại thành khoá.
+  const running = useRef(false);
   const submit = async (fn: () => Promise<unknown>) => {
+    if (running.current) return;
+    running.current = true;
     setBusy(true);
     try {
       await fn();
     } finally {
+      running.current = false;
       setBusy(false);
     }
   };
@@ -64,15 +69,17 @@ export type LineChoice = { variantId: string; optionIds: string[]; quantity: num
 export function QuantityStepper({
   value,
   onChange,
+  min = 1,
   max = QUANTITY_MAX,
 }: {
   value: number;
   onChange: (value: number) => void;
+  min?: number;
   max?: number;
 }) {
   return (
     <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-      <IconButton aria-label="Bớt" disabled={value <= 1} onClick={() => onChange(value - 1)}>
+      <IconButton aria-label="Bớt" disabled={value <= min} onClick={() => onChange(value - 1)}>
         <Iconify icon="eva:minus-fill" />
       </IconButton>
       <Typography variant="h6" sx={{ minWidth: 32, textAlign: 'center' }}>
@@ -385,6 +392,52 @@ export function DiscountDialog({
   );
 }
 
+/** Các bàn chưa có đơn, gom theo khu vực; bấm một bàn để chọn. */
+export function FreeTables({
+  groups,
+  busyTableIds,
+  selected,
+  disabled,
+  onPick,
+}: {
+  groups: { id: string; name: string; tables: DiningTable[] }[];
+  /** Bàn đang có đơn mở. */
+  busyTableIds: Set<string>;
+  selected?: string | null;
+  disabled?: boolean;
+  onPick: (table: DiningTable) => void;
+}) {
+  const free = groups
+    .map((g) => ({ ...g, tables: g.tables.filter((t) => !busyTableIds.has(t.id)) }))
+    .filter((g) => g.tables.length > 0);
+
+  if (!free.length) return <Alert severity="info">Không còn bàn trống.</Alert>;
+  return (
+    <Stack spacing={2}>
+      {free.map((g) => (
+        <Box key={g.id}>
+          <Typography variant="subtitle2" sx={{ mb: 1 }}>
+            {g.name}
+          </Typography>
+          <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
+            {g.tables.map((t) => (
+              <Button
+                key={t.id}
+                variant={selected === t.id ? 'contained' : 'outlined'}
+                aria-pressed={selected === undefined ? undefined : selected === t.id}
+                disabled={disabled}
+                onClick={() => onPick(t)}
+              >
+                {t.name}
+              </Button>
+            ))}
+          </Stack>
+        </Box>
+      ))}
+    </Stack>
+  );
+}
+
 /** Chọn bàn trống để chuyển đơn (Q22). */
 export function MoveDialog({
   groups,
@@ -399,39 +452,17 @@ export function MoveDialog({
   onClose: () => void;
 }) {
   const { busy, submit } = useSubmitting();
-  const free = groups
-    .map((g) => ({ ...g, tables: g.tables.filter((t) => !busyTableIds.has(t.id)) }))
-    .filter((g) => g.tables.length > 0);
 
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="sm" scroll="paper">
       <DialogTitle>Chuyển sang bàn trống</DialogTitle>
       <DialogContent dividers>
-        {!free.length ? (
-          <Alert severity="info">Không còn bàn trống.</Alert>
-        ) : (
-          <Stack spacing={2}>
-            {free.map((g) => (
-              <Box key={g.id}>
-                <Typography variant="subtitle2" sx={{ mb: 1 }}>
-                  {g.name}
-                </Typography>
-                <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
-                  {g.tables.map((t) => (
-                    <Button
-                      key={t.id}
-                      variant="outlined"
-                      disabled={busy}
-                      onClick={() => submit(() => onSubmit(t.id))}
-                    >
-                      {t.name}
-                    </Button>
-                  ))}
-                </Stack>
-              </Box>
-            ))}
-          </Stack>
-        )}
+        <FreeTables
+          groups={groups}
+          busyTableIds={busyTableIds}
+          disabled={busy}
+          onPick={(t) => submit(() => onSubmit(t.id))}
+        />
       </DialogContent>
       <DialogActions>
         <Button color="inherit" onClick={onClose}>

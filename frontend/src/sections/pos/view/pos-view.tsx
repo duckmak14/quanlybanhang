@@ -28,6 +28,7 @@ import { ShopSelect, useSelectedShop } from 'src/sections/menu/components';
 import { DELIVERY_CHANNEL_LABELS } from 'src/types/api';
 import type { Order, DiningTable } from 'src/types/api';
 
+import { mergedLabel } from '../split';
 import { OrderPanel } from '../order-panel';
 import { DeliveryDialog } from '../dialogs';
 import type { OrderDraft } from '../order-panel';
@@ -101,6 +102,7 @@ export function PosView() {
           draft={selection.kind === 'draft' ? selection.draft : null}
           tableGroups={tableGroups}
           busyTableIds={new Set(byTable.keys())}
+          openOrders={orders}
           onCreated={(order) => {
             setSelection({ kind: 'order', id: order.id });
             mutateOrders();
@@ -289,6 +291,11 @@ function TableCard({
             <Typography variant="caption" component="div" sx={{ color: 'text.secondary' }} noWrap>
               {shortNumber(order)} · {activeQuantity(order)} món
             </Typography>
+            {mergedLabel(order) && (
+              <Typography variant="caption" component="div" sx={{ color: 'info.dark' }} noWrap>
+                {mergedLabel(order)}
+              </Typography>
+            )}
             <Typography variant="subtitle2" sx={{ color: 'primary.darker' }} noWrap>
               {formatMoney(order.total)}
             </Typography>
