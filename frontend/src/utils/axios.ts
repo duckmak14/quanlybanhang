@@ -246,4 +246,38 @@ export const endpoints = {
     /** Kho nhập – xuất – tồn. */
     stock: '/api/reports/stock',
   },
+  /** Lương: dữ liệu đầu vào (chỉ Chủ quán). Dữ liệu thuộc tháng đã chốt → 409 `payroll_locked`. */
+  pay: {
+    /** Mỗi nhân viên một dòng: mức đang áp dụng + mức sắp tới. */
+    currentRates: '/api/pay-rates',
+    /** Lịch sử mức lương / thêm mức. */
+    rates: (userId: string) => `/api/employees/${userId}/pay-rates`,
+    rate: (id: string) => `/api/pay-rates/${id}`,
+    allowanceTypes: '/api/allowance-types',
+    allowanceType: (id: string) => `/api/allowance-types/${id}`,
+    /** Phụ cấp của người (cả lịch sử) / gán, đổi, dừng. */
+    allowances: (userId: string) => `/api/employees/${userId}/allowances`,
+    allowance: (id: string) => `/api/employee-allowances/${id}`,
+    /** Thưởng / phạt tay (`?month=yyyy-mm&userId=`). */
+    adjustments: '/api/pay-adjustments',
+    voidAdjustment: (id: string) => `/api/pay-adjustments/${id}/void`,
+    /** Ứng lương (`?month=yyyy-mm&userId=`). */
+    advances: '/api/salary-advances',
+    voidAdvance: (id: string) => `/api/salary-advances/${id}/void`,
+  },
+  /** Bảng lương tháng (`yyyy-mm`, chỉ Chủ quán). */
+  payroll: {
+    details: (month: string) => `/api/payroll/${month}`,
+    issues: (month: string) => `/api/payroll/${month}/issues`,
+    lock: (month: string) => `/api/payroll/${month}/lock`,
+    reopen: (month: string) => `/api/payroll/${month}/reopen`,
+    /** POST: đã trả; DELETE: bỏ đánh dấu. */
+    paid: (month: string, userId: string) => `/api/payroll/${month}/payslips/${userId}/paid`,
+  },
+  /** Phiếu lương của tôi (mọi vai trò; phiếu chỉ của tháng đang chốt). */
+  myPay: {
+    payslips: '/api/me/payslips',
+    payslip: (month: string) => `/api/me/payslips/${month}`,
+    advances: '/api/me/salary-advances',
+  },
 };

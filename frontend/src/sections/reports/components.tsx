@@ -66,12 +66,14 @@ export function CsvButton<T>({
   columns,
   rows,
   context,
+  label = 'Xuất CSV',
 }: {
   /** Tên báo cáo trong tên file, ví dụ "Món bán chạy". */
   report: string;
   columns: ReportColumn<T>[];
   rows: T[];
   context: CsvContext;
+  label?: string;
 }) {
   return (
     <Button
@@ -84,7 +86,7 @@ export function CsvButton<T>({
       }
       sx={{ flexShrink: 0 }}
     >
-      Xuất CSV
+      {label}
     </Button>
   );
 }

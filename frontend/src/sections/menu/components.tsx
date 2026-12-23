@@ -18,12 +18,12 @@ import { parsePrice, formatPriceInput } from './utils';
 
 const LAST_SHOP_KEY = 'lastShopId';
 
-/** Quán đang chọn trong các màn theo quán; nhớ lựa chọn cuối. Chỉ có quán được làm việc (Chủ quán: mọi quán). */
-export function useSelectedShop() {
+/** Quán đang chọn trong các màn theo quán; nhớ lựa chọn cuối. `initial`: quán mở sẵn từ liên kết. Chỉ có quán được làm việc (Chủ quán: mọi quán). */
+export function useSelectedShop(initial?: string | null) {
   const { user } = useAuthContext();
   const shops = user?.shops ?? [];
   const [chosen, setChosen] = useState<string | null>(() =>
-    typeof window === 'undefined' ? null : localStorage.getItem(LAST_SHOP_KEY)
+    typeof window === 'undefined' ? null : (initial ?? localStorage.getItem(LAST_SHOP_KEY))
   );
   const shopId = shops.find((s) => s.id === chosen)?.id ?? shops[0]?.id ?? null;
 

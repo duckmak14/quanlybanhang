@@ -19,6 +19,7 @@ import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
 
 import { paths } from 'src/routes/paths';
+import { useSearchParams } from 'src/routes/hooks';
 
 import { useResponsive } from 'src/hooks/use-responsive';
 
@@ -49,6 +50,7 @@ import {
 } from 'src/types/api';
 
 import { todayIn, formatDays } from '../utils';
+import { PayrollLockedAlert } from '../../payroll/components';
 import {
   monthOf,
   leaveDays,
@@ -81,8 +83,12 @@ const STATUS_COLORS: Record<LeaveStatus, 'warning' | 'success' | 'error' | 'defa
 export function LeaveView() {
   const settings = useSettingsContext();
   const { user } = useAuthContext();
+  // `?tab=decide`: mở từ danh sách vấn đề trước khi chốt lương.
+  const search = useSearchParams();
   const canDecideRole = user?.role === 'Owner' || user?.role === 'Manager';
-  const [tab, setTab] = useState<'mine' | 'decide'>('mine');
+  const [tab, setTab] = useState<'mine' | 'decide'>(
+    canDecideRole && search.get('tab') === 'decide' ? 'decide' : 'mine'
+  );
   const [status, setStatus] = useState<LeaveStatus | 'all'>('pending');
   const { leaveRequests, error, isLoading, mutate } = useLeaveRequests();
   const [creating, setCreating] = useState<'self' | 'behalf' | null>(null);
@@ -148,6 +154,15 @@ export function LeaveView() {
         <Alert severity="error" sx={{ mb: 2 }}>
           {errorMessage(error)}
         </Alert>
+      )}
+
+      {list.some((r) => r.payrollLocked) && (
+        <Box sx={{ mb: 2 }}>
+          <PayrollLockedAlert
+            title="Có đơn thuộc tháng đã chốt lương."
+            what="Duyệt hoặc huỷ những đơn này không tự vào lương."
+          />
+        </Box>
       )}
 
       <Stack spacing={1.5}>
@@ -263,6 +278,11 @@ function LeaveCard({
             <Label color={STATUS_COLORS[r.status]} variant="soft">
               {LEAVE_STATUS_LABELS[r.status]}
             </Label>
+            {r.payrollLocked && (
+              <Label color="warning" variant="soft">
+                Tháng đã chốt lương
+              </Label>
+            )}
           </Stack>
           <Typography variant="subtitle2" sx={{ mt: 0.5 }}>
             {leaveRangeLabel(r)} · {leaveSplitLabel(r)}
@@ -339,12 +359,15 @@ function LeaveDialog({
   const [saving, setSaving] = useState(false);
 
   // Phép còn lại của chính mình, theo năm của ngày bắt đầu.
-  const { timesheet } = useMyTimesheet(
-    !onBehalf && form.startDate ? monthOf(form.startDate) : null
-  );
-  const remaining = timesheet?.row.leave.annualRemaining ?? null;
+  const { timesheet } = useMyTimesheet(form.startDate ? monthOf(form.startDate) : null);
+  const remaining = onBehalf ? null : (timesheet?.row.leave.annualRemaining ?? null);
 
   const end = form.half ? form.startDate : form.endDate || form.startDate;
+  // Cờ chốt lương là của cả cửa hàng nên đọc từ bảng công của mình cũng đúng khi tạo hộ.
+  const { timesheet: endTimesheet } = useMyTimesheet(end ? monthOf(end) : null);
+  const lockedMonths = [
+    ...new Set([timesheet, endTimesheet].flatMap((t) => (t?.payrollLocked ? [t.month] : []))),
+  ];
   const days = form.startDate
     ? leaveDays(form.startDate, end, (form.half || null) as LeaveHalf | null)
     : null;
@@ -465,6 +488,10 @@ function LeaveDialog({
             slotProps={{ htmlInput: { maxLength: 500 } }}
           />
 
+          <PayrollLockedAlert
+            months={lockedMonths}
+            what="Đơn tạo cho tháng này không tự vào lương."
+          />
           {days !== null && !formError && (
             <Alert severity={split?.unpaidDays ? 'warning' : 'info'}>
               {formatDayCount(days)}
@@ -556,6 +583,12 @@ function DecideDialog({
             <strong>{r.userName}</strong> · {LEAVE_KIND_LABELS[r.kind]} · {leaveRangeLabel(r)} ·{' '}
             {leaveSplitLabel(r)}
           </Typography>
+          {r.payrollLocked && action !== 'reject' && action !== 'withdraw' && (
+            <PayrollLockedAlert
+              title="Đơn có ngày thuộc tháng đã chốt lương."
+              what={`${ACTION_LABELS[action]} không tự vào lương.`}
+            />
+          )}
           {action === 'approve' && r.kind === 'annual' && (
             <Alert severity="info">
               Phép năm tính lại lúc duyệt: phần vượt phép thành không lương.

@@ -11,6 +11,7 @@ use crate::auth::CurrentUser;
 use crate::db::{self, Tx};
 use crate::error::AppResult;
 use crate::routes::attendance::{AttendanceDto, ATTENDANCE_WORK_DATE, SELECT_ATTENDANCE};
+use crate::routes::payroll_lock::is_month_locked;
 use crate::routes::shops::{require_shop, ShopAccess};
 use crate::state::AppState;
 use crate::timesheet::{self, LeaveSpan};
@@ -28,7 +29,8 @@ const ON_LEAVE: &str = "(s.leave_request_id IS NOT NULL OR EXISTS (SELECT 1 FROM
        WHERE l.user_id = s.user_id AND l.status = 'approved' AND s.work_date BETWEEN l.start_date AND l.end_date \
          AND (l.half IS NULL OR (l.half = 'am') = ((s.starts_at AT TIME ZONE t.timezone)::time < time '12:00'))))";
 
-fn absent_sql() -> String {
+/// Ca vắng không phép. Cần alias `s`, `t`; bảng lương dùng chung định nghĩa này.
+pub(crate) fn absent_sql() -> String {
     format!(
         "(s.ends_at <= now() AND NOT EXISTS (SELECT 1 FROM attendances a WHERE a.shift_id = s.id \
            AND a.voided_at IS NULL) AND NOT {ON_LEAVE})"
@@ -231,6 +233,8 @@ pub struct ShopTimesheet {
     month: String,
     from: NaiveDate,
     to: NaiveDate,
+    /// Tháng đã chốt lương: sửa công vẫn được nhưng phiếu lương không đổi theo.
+    payroll_locked: bool,
     rows: Vec<TimesheetRow>,
 }
 
@@ -259,12 +263,14 @@ pub async fn shop(
     .fetch_all(&mut *tx)
     .await?;
     let rows = build_rows(&mut tx, users, Some(shop_id), range).await?;
+    let payroll_locked = is_month_locked(&mut tx, range.0).await?;
     tx.commit().await?;
     Ok(Json(ShopTimesheet {
         shop_id,
         month: range.0.format("%Y-%m").to_string(),
         from: range.0,
         to: range.1,
+        payroll_locked,
         rows,
     }))
 }
@@ -288,6 +294,8 @@ pub struct MyTimesheet {
     month: String,
     from: NaiveDate,
     to: NaiveDate,
+    /// Tháng đã chốt lương: sửa công vẫn được nhưng phiếu lương không đổi theo.
+    payroll_locked: bool,
     row: TimesheetRow,
     /// Mọi lượt chấm có ngày công trong tháng (kể cả đã huỷ), theo giờ vào.
     attendances: Vec<AttendanceDto>,
@@ -329,11 +337,13 @@ pub async fn me(
     .bind(range.1)
     .fetch_all(&mut *tx)
     .await?;
+    let payroll_locked = is_month_locked(&mut tx, range.0).await?;
     tx.commit().await?;
     Ok(Json(MyTimesheet {
         month: range.0.format("%Y-%m").to_string(),
         from: range.0,
         to: range.1,
+        payroll_locked,
         row,
         attendances,
         absent_shifts,

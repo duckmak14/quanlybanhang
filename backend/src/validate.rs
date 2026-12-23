@@ -459,9 +459,126 @@ pub fn normalize_profile_note(value: &str) -> Result<String, &'static str> {
     normalize_text(value, 500, "Ghi chú không được để trống.", "Ghi chú tối đa 500 ký tự.")
 }
 
+// ----------------------------------------------------------------------
+// Lương (docs/plans/payroll.md).
+
+/// Trần một khoản tiền lương / phụ cấp / thưởng / ứng (đồng): chặn gõ nhầm.
+pub const MAX_PAY_AMOUNT: i64 = 1_000_000_000;
+
+/// Kiểu lương: `hourly` (đ / giờ), `monthly` (đ / tháng).
+pub fn normalize_pay_kind(value: &str) -> Result<&'static str, &'static str> {
+    match value {
+        "hourly" => Ok("hourly"),
+        "monthly" => Ok("monthly"),
+        _ => Err("Kiểu lương chỉ gồm hourly hoặc monthly."),
+    }
+}
+
+/// Cách tính phụ cấp: `monthly` (cố định tháng), `per_workday` (đ × ngày đi làm).
+pub fn normalize_allowance_basis(value: &str) -> Result<&'static str, &'static str> {
+    match value {
+        "monthly" => Ok("monthly"),
+        "per_workday" => Ok("per_workday"),
+        _ => Err("Cách tính phụ cấp chỉ gồm monthly hoặc per_workday."),
+    }
+}
+
+pub fn normalize_allowance_name(value: &str) -> Result<String, &'static str> {
+    normalize_text(
+        value,
+        50,
+        "Tên phụ cấp không được để trống.",
+        "Tên phụ cấp tối đa 50 ký tự.",
+    )
+}
+
+/// Số tiền dương, tối đa 1 tỷ đồng.
+pub fn check_pay_amount(amount: i64) -> Result<i64, &'static str> {
+    if (1..=MAX_PAY_AMOUNT).contains(&amount) {
+        Ok(amount)
+    } else {
+        Err("Số tiền phải từ 1 đến 1.000.000.000 đ.")
+    }
+}
+
+/// Thưởng (dương) / phạt (âm): khác 0, tối đa 1 tỷ đồng mỗi chiều.
+pub fn check_adjustment_amount(amount: i64) -> Result<i64, &'static str> {
+    if amount != 0 && (-MAX_PAY_AMOUNT..=MAX_PAY_AMOUNT).contains(&amount) {
+        Ok(amount)
+    } else {
+        Err("Số tiền phải khác 0 và không quá 1.000.000.000 đ.")
+    }
+}
+
+/// Ngày hiệu lực / ngày ứng `YYYY-MM-DD`, năm 2000–2100 (cùng khoảng với `timesheet::month_range`).
+pub fn parse_pay_date(value: &str) -> Result<chrono::NaiveDate, &'static str> {
+    use chrono::Datelike;
+    let date = parse_date(value)?;
+    if (2000..=2100).contains(&date.year()) {
+        Ok(date)
+    } else {
+        Err("Năm phải từ 2000 đến 2100.")
+    }
+}
+
+/// Công chuẩn / tháng: 1–31 ngày.
+pub fn check_standard_workdays(days: i16) -> Result<i16, &'static str> {
+    if (1..=31).contains(&days) {
+        Ok(days)
+    } else {
+        Err("Công chuẩn từ 1 đến 31 ngày.")
+    }
+}
+
+/// Hệ số làm thêm: 1–5, tối đa 2 chữ số thập phân.
+pub fn check_overtime_multiplier(value: f64) -> Result<f64, &'static str> {
+    let hundredths = value * 100.0;
+    if (1.0..=5.0).contains(&value) && (hundredths - hundredths.round()).abs() < 1e-6 {
+        Ok(value)
+    } else {
+        Err("Hệ số làm thêm từ 1 đến 5, tối đa 2 chữ số thập phân.")
+    }
+}
+
+/// Tiền phạt mỗi lần: 0 (tắt) đến 100.000.000 đ.
+pub fn check_penalty(amount: i64) -> Result<i64, &'static str> {
+    if (0..=100_000_000).contains(&amount) {
+        Ok(amount)
+    } else {
+        Err("Tiền phạt phải từ 0 đến 100.000.000 đ.")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn payroll_inputs() {
+        assert_eq!(check_pay_amount(1), Ok(1));
+        assert_eq!(check_pay_amount(MAX_PAY_AMOUNT), Ok(MAX_PAY_AMOUNT));
+        assert!(check_pay_amount(0).is_err());
+        assert!(check_pay_amount(MAX_PAY_AMOUNT + 1).is_err());
+        assert_eq!(check_adjustment_amount(-50_000), Ok(-50_000));
+        assert!(check_adjustment_amount(0).is_err());
+        assert!(check_adjustment_amount(i64::MIN).is_err());
+        assert!(parse_pay_date("2026-12-01").is_ok());
+        for bad in ["1999-12-31", "2101-01-01", "2026-02-30", "01/12/2026", ""] {
+            assert!(parse_pay_date(bad).is_err(), "{bad}");
+        }
+        for ok in [1.0, 1.5, 1.1, 2.55, 5.0] {
+            assert_eq!(check_overtime_multiplier(ok), Ok(ok));
+        }
+        for bad in [0.99, 5.01, 1.555, f64::NAN] {
+            assert!(check_overtime_multiplier(bad).is_err(), "{bad}");
+        }
+        assert!(check_standard_workdays(0).is_err());
+        assert!(check_standard_workdays(32).is_err());
+        assert!(check_penalty(-1).is_err());
+        assert!(normalize_pay_kind("daily").is_err());
+        assert!(normalize_allowance_basis("daily").is_err());
+    }
+
     #[test]
     fn hr_inputs() {
         assert_eq!(parse_hhmm("07:30"), Ok(450));

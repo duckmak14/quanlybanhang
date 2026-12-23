@@ -18,6 +18,7 @@ import { useResponsive } from 'src/hooks/use-responsive';
 import {
   errorMessage,
   useWorkShifts,
+  useMyTimesheet,
   voidAttendance,
   createAttendance,
   updateAttendance,
@@ -29,8 +30,10 @@ import { useSnackbar } from 'src/components/snackbar';
 import type { Attendance } from 'src/types/api';
 
 import { fullDate, formatShiftTime } from './utils';
+import { PayrollLockedAlert } from '../payroll/components';
 import {
   timeIn,
+  monthOf,
   timeWithDay,
   reasonError,
   toLocalInput,
@@ -155,6 +158,7 @@ export function AttendanceActionDialog({
       <DialogContent>
         <Stack spacing={2.5} sx={{ pt: 1 }}>
           <AttendanceSummary a={a} timezone={timezone} />
+          {a.payrollLocked && <PayrollLockedAlert months={[monthOf(a.workDate)]} />}
           {action === 'approve' && (
             <Alert severity="info">
               Lượt ngoài lịch chỉ tính công khi được duyệt: công = giờ vào → giờ ra. Có thể sửa giờ
@@ -263,6 +267,8 @@ export function AddAttendanceDialog({
 
   const range = useMemo(() => (workDate ? { from: workDate, to: workDate } : null), [workDate]);
   const { shifts } = useWorkShifts(userId ? shopId : null, range);
+  // Danh sách lượt có thể trống nên hỏi cờ chốt lương theo tháng của ngày đang chọn.
+  const { timesheet } = useMyTimesheet(workDate ? monthOf(workDate) : null);
   const own = shifts.filter((s) => s.userId === userId && !s.hasAttendance);
 
   const pickShift = (id: string) => {
@@ -339,6 +345,7 @@ export function AddAttendanceDialog({
               sx={{ width: { sm: 190 } }}
             />
           </Stack>
+          {timesheet?.payrollLocked && <PayrollLockedAlert months={[timesheet.month]} />}
           <TextField
             select
             label="Ca"

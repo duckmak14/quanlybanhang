@@ -46,6 +46,13 @@ export const paths = {
       leave: `${ROOTS.DASHBOARD}/hr/leave`,
       timesheet: `${ROOTS.DASHBOARD}/hr/timesheet`,
     },
+    // Lương (Giai đoạn 5a)
+    myPayslips: `${ROOTS.DASHBOARD}/my-payslips`,
+    payroll: {
+      monthly: `${ROOTS.DASHBOARD}/payroll/monthly`,
+      rates: `${ROOTS.DASHBOARD}/payroll/rates`,
+      advances: `${ROOTS.DASHBOARD}/payroll/advances`,
+    },
   },
   // Trang quản trị nền tảng
   platform: {

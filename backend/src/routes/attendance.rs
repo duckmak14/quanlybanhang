@@ -67,6 +67,8 @@ pub struct AttendanceDto {
     missing_check_out: bool,
     /// Lượt mở quá 16 giờ: khoá chấm ra, Quản lý sửa tay (Q23).
     check_out_locked: bool,
+    /// Ngày công thuộc tháng đã chốt lương: sửa vẫn được nhưng phiếu lương không đổi theo.
+    payroll_locked: bool,
 }
 
 // Chỉ ghép hằng số (tham số luôn qua `bind`).
@@ -81,7 +83,10 @@ pub(crate) const SELECT_ATTENDANCE: &str = "SELECT a.id, a.shop_id, sh.name AS s
          OR (now() AT TIME ZONE t.timezone)::date \
             > (COALESCE(s.ends_at, a.check_in_at) AT TIME ZONE t.timezone)::date)) AS missing_check_out, \
        (a.check_out_at IS NULL AND a.voided_at IS NULL AND now() - a.check_in_at > interval '16 hours') \
-         AS check_out_locked \
+         AS check_out_locked, \
+       EXISTS (SELECT 1 FROM payroll_runs r WHERE r.status = 'locked' \
+         AND r.month = date_trunc('month', COALESCE(s.work_date, (a.check_in_at AT TIME ZONE t.timezone)::date))::date) \
+         AS payroll_locked \
      FROM attendances a JOIN shops sh ON sh.id = a.shop_id JOIN users u ON u.id = a.user_id \
      JOIN tenants t ON t.id = a.tenant_id LEFT JOIN shifts s ON s.id = a.shift_id \
      LEFT JOIN users ap ON ap.id = a.approved_by";
@@ -90,7 +95,7 @@ pub(crate) const SELECT_ATTENDANCE: &str = "SELECT a.id, a.shop_id, sh.name AS s
 pub(crate) const ATTENDANCE_WORK_DATE: &str = "COALESCE(s.work_date, (a.check_in_at AT TIME ZONE t.timezone)::date)";
 
 /// Trường tự tính / tên hiển thị: không đưa vào nhật ký.
-const AUDIT_IGNORED: [&str; 10] = [
+const AUDIT_IGNORED: [&str; 11] = [
     "shopName",
     "userName",
     "shiftName",
@@ -99,6 +104,7 @@ const AUDIT_IGNORED: [&str; 10] = [
     "approvedByName",
     "missingCheckOut",
     "checkOutLocked",
+    "payrollLocked",
     "workDate",
     "shopId",
 ];

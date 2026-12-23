@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 
+import Box from '@mui/material/Box';
 import Card from '@mui/material/Card';
 import Stack from '@mui/material/Stack';
 import Table from '@mui/material/Table';
@@ -34,10 +35,12 @@ import { useSnackbar } from 'src/components/snackbar';
 
 import type { Station } from 'src/types/api';
 
+import { MoneyField } from '../checkout/components';
 import { formatDays, parseMinutes, parseLeaveDays } from '../hr/utils';
+import { MAX_PENALTY, parseMultiplier, formatMultiplier } from '../payroll/utils';
 
 // ----------------------------------------------------------------------
-// Cài đặt chung của cửa hàng (Chủ quán): mốc đổi ngày làm việc, trạm chế biến.
+// Cài đặt chung của cửa hàng (Chủ quán): mốc đổi ngày làm việc, nhân sự, lương, trạm chế biến.
 
 const HOURS = Array.from({ length: 13 }, (_, h) => h);
 
@@ -46,6 +49,7 @@ export function StoreSettings() {
     <Stack spacing={3}>
       <DayStartCard />
       <HrSettingsCard />
+      <PayrollSettingsCard />
       <StationsCard />
     </Stack>
   );
@@ -202,6 +206,117 @@ function HrSettingsCard() {
             Lưu
           </Button>
         </Stack>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Lương (Q2, Q5, Q6): công chuẩn, hệ số làm thêm, phạt muộn / sớm, phạt vắng (0 = tắt). */
+function PayrollSettingsCard() {
+  const { user, refreshUser } = useAuthContext();
+  const { enqueueSnackbar } = useSnackbar();
+  const tenant = user?.tenant;
+  const initial = {
+    standardWorkdays: String(tenant?.standardWorkdays ?? 26),
+    overtimeMultiplier: formatMultiplier(tenant?.overtimeMultiplier ?? 1),
+    latePenalty: (tenant?.latePenaltyAmount ?? 0) as number | null,
+    absencePenalty: (tenant?.absencePenaltyAmount ?? 0) as number | null,
+  };
+  const [form, setForm] = useState<typeof initial | null>(null);
+  const [saving, setSaving] = useState(false);
+  const value = form ?? initial;
+
+  const workdays = parseMinutes(value.standardWorkdays, 1, 31);
+  const multiplier = parseMultiplier(value.overtimeMultiplier);
+  const { latePenalty, absencePenalty } = value;
+  const valid =
+    workdays !== null && multiplier !== null && latePenalty !== null && absencePenalty !== null;
+  const dirty =
+    workdays !== tenant?.standardWorkdays ||
+    multiplier !== tenant?.overtimeMultiplier ||
+    latePenalty !== tenant?.latePenaltyAmount ||
+    absencePenalty !== tenant?.absencePenaltyAmount;
+
+  const save = async () => {
+    if (!valid) return;
+    setSaving(true);
+    try {
+      await updateTenantSettings({
+        standardWorkdays: workdays,
+        overtimeMultiplier: multiplier,
+        latePenaltyAmount: latePenalty,
+        absencePenaltyAmount: absencePenalty,
+      });
+      await refreshUser();
+      setForm(null);
+      enqueueSnackbar('Đã lưu cài đặt lương.');
+    } catch (e) {
+      enqueueSnackbar(errorMessage(e), { variant: 'error' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader title="Lương" />
+      <CardContent>
+        <Typography variant="body2" sx={{ color: 'text.secondary', mb: 2 }}>
+          Công chuẩn dùng để tính tiền một ngày công của người lương tháng. Hệ số làm thêm nhân với
+          giờ làm thêm đã duyệt. Tiền phạt trừ trên phiếu lương, để 0 là không phạt. Tháng đã chốt
+          giữ nguyên số cũ.
+        </Typography>
+        <Box
+          sx={{
+            display: 'grid',
+            gap: 2,
+            gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', lg: 'repeat(4, 1fr)' },
+          }}
+        >
+          <TextField
+            label="Công chuẩn (ngày / tháng)"
+            value={value.standardWorkdays}
+            onChange={(e) => setForm({ ...value, standardWorkdays: e.target.value })}
+            error={workdays === null}
+            helperText="1–31"
+            slotProps={{ htmlInput: { inputMode: 'numeric' } }}
+          />
+          <TextField
+            label="Hệ số làm thêm"
+            value={value.overtimeMultiplier}
+            onChange={(e) => setForm({ ...value, overtimeMultiplier: e.target.value })}
+            error={multiplier === null}
+            helperText="1–5, ví dụ 1,5"
+            slotProps={{ htmlInput: { inputMode: 'decimal' } }}
+          />
+          <MoneyField
+            size="medium"
+            label="Phạt mỗi lần muộn / về sớm"
+            value={latePenalty}
+            onChange={(v) => setForm({ ...value, latePenalty: v })}
+            max={MAX_PENALTY}
+            error={latePenalty === null}
+            helperText={latePenalty === 0 ? 'Đang tắt' : 'Chỉ tính lần vượt du di; 0 = tắt'}
+          />
+          <MoneyField
+            size="medium"
+            label="Phạt mỗi ca vắng không phép"
+            value={absencePenalty}
+            onChange={(v) => setForm({ ...value, absencePenalty: v })}
+            max={MAX_PENALTY}
+            error={absencePenalty === null}
+            helperText={absencePenalty === 0 ? 'Đang tắt' : '0 = tắt'}
+          />
+        </Box>
+        <Button
+          variant="contained"
+          loading={saving}
+          disabled={!valid || !dirty}
+          onClick={save}
+          sx={{ mt: 2 }}
+        >
+          Lưu
+        </Button>
       </CardContent>
     </Card>
   );

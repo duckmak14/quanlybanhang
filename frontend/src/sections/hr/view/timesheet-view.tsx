@@ -33,6 +33,7 @@ import CustomBreadcrumbs from 'src/components/custom-breadcrumbs';
 import { type Me, ROLE_LABELS, type TimesheetRow } from 'src/types/api';
 
 import { todayIn, fullDate, formatDays } from '../utils';
+import { PayrollLockedAlert } from '../../payroll/components';
 import { ShopSelect, useSelectedShop } from '../../menu/components';
 import {
   timeIn,
@@ -134,6 +135,12 @@ function MyTimesheetPanel({ user, month }: { user: Me; month: string }) {
 
   return (
     <Stack spacing={2.5}>
+      {timesheet.payrollLocked && (
+        <PayrollLockedAlert
+          months={[month]}
+          what="Công sửa sau lúc chốt không tự vào lương."
+        />
+      )}
       <Stack direction="row" useFlexGap spacing={1.5} sx={{ flexWrap: 'wrap' }}>
         <Stat
           label="Công"
@@ -243,6 +250,14 @@ function ShopTimesheetPanel({ month }: { month: string }) {
         <Alert severity="error" sx={{ mb: 2 }}>
           {errorMessage(error)}
         </Alert>
+      )}
+      {timesheet?.payrollLocked && (
+        <Box sx={{ mb: 2 }}>
+          <PayrollLockedAlert
+            months={[month]}
+            what="Công sửa sau lúc chốt không tự vào lương."
+          />
+        </Box>
       )}
       <Typography variant="caption" component="div" sx={{ color: 'text.secondary', mb: 1 }}>
         Công và ca tính ở quán này; ngày nghỉ tính mọi quán. Vắng = ca đã kết thúc, không chấm công,

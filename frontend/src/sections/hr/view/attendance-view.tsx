@@ -25,6 +25,7 @@ import TableContainer from '@mui/material/TableContainer';
 import FormControlLabel from '@mui/material/FormControlLabel';
 
 import { paths } from 'src/routes/paths';
+import { useSearchParams } from 'src/routes/hooks';
 
 import { useResponsive } from 'src/hooks/use-responsive';
 
@@ -46,6 +47,8 @@ import CustomBreadcrumbs from 'src/components/custom-breadcrumbs';
 
 import type { Me, MyShift, Attendance } from 'src/types/api';
 
+import { rangeError } from '../../reports/utils';
+import { PayrollLockedAlert } from '../../payroll/components';
 import { ShopSelect, useSelectedShop } from '../../menu/components';
 import { todayIn, fullDate, formatDuration, assignableEmployees } from '../utils';
 import {
@@ -55,6 +58,7 @@ import {
 } from '../attendance-dialogs';
 import {
   timeIn,
+  monthOf,
   clockIn,
   formatHM,
   lastDays,
@@ -79,8 +83,11 @@ import {
 export function AttendanceView() {
   const settings = useSettingsContext();
   const { user } = useAuthContext();
+  const search = useSearchParams();
   const canManage = user?.role === 'Owner' || user?.role === 'Manager';
-  const [tab, setTab] = useState<'me' | 'manage'>('me');
+  const [tab, setTab] = useState<'me' | 'manage'>(
+    canManage && search.get('tab') === 'manage' ? 'manage' : 'me'
+  );
 
   return (
     <Container maxWidth={settings.themeStretch ? false : 'xl'}>
@@ -357,8 +364,13 @@ function ManagePanel({ user }: { user: Me }) {
   const tz = user.tenant.timezone;
   const wide = useResponsive('up', 'md');
   const today = todayIn(tz);
-  const { shops, shopId, select } = useSelectedShop();
-  const [range, setRange] = useState(() => lastDays(today, 7));
+  // `?tab=manage&from=&to=&shop=`: mở từ danh sách vấn đề trước khi chốt lương.
+  const search = useSearchParams();
+  const { shops, shopId, select } = useSelectedShop(search.get('shop'));
+  const [range, setRange] = useState(() => {
+    const linked = { from: search.get('from') ?? '', to: search.get('to') ?? '' };
+    return rangeError(linked) ? lastDays(today, 7) : linked;
+  });
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [showVoided, setShowVoided] = useState(false);
   const { attendances, error, isLoading, mutate } = useShopAttendances(shopId, range);
@@ -390,6 +402,9 @@ function ManagePanel({ user }: { user: Me }) {
   });
   const pending = attendances.filter(needsApproval).length;
   const missing = attendances.filter((a) => !a.voidedAt && a.missingCheckOut).length;
+  const lockedMonths = [
+    ...new Set(attendances.filter((a) => a.payrollLocked).map((a) => monthOf(a.workDate))),
+  ].sort();
 
   const setDate = (key: 'from' | 'to') => (e: React.ChangeEvent<HTMLInputElement>) =>
     e.target.value && setRange((r) => ({ ...r, [key]: e.target.value }));
@@ -447,6 +462,11 @@ function ManagePanel({ user }: { user: Me }) {
         </Button>
       </Stack>
 
+      {!!lockedMonths.length && (
+        <Box sx={{ mb: 2 }}>
+          <PayrollLockedAlert months={lockedMonths} />
+        </Box>
+      )}
       {(pending > 0 || missing > 0) && (
         <Alert severity="warning" sx={{ mb: 2 }}>
           {[

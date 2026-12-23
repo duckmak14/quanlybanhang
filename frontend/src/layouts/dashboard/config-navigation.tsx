@@ -156,8 +156,38 @@ export function useNavData() {
             path: paths.dashboard.hr.timesheet,
             icon: icon('solar:document-text-bold-duotone'),
           },
+          {
+            title: 'Phiếu lương của tôi',
+            path: paths.dashboard.myPayslips,
+            icon: icon('solar:bill-check-bold-duotone'),
+          },
         ],
       },
+      // Lương: chỉ Chủ quán (Q13, Q28). "Phiếu lương của tôi" cho mọi vai trò nên ở nhóm Nhân sự.
+      ...(isOwner
+        ? [
+            {
+              subheader: 'Lương',
+              items: [
+                {
+                  title: 'Bảng lương tháng',
+                  path: paths.dashboard.payroll.monthly,
+                  icon: icon('solar:calculator-bold-duotone'),
+                },
+                {
+                  title: 'Mức lương & phụ cấp',
+                  path: paths.dashboard.payroll.rates,
+                  icon: icon('solar:money-bag-bold-duotone'),
+                },
+                {
+                  title: 'Ứng lương',
+                  path: paths.dashboard.payroll.advances,
+                  icon: icon('solar:hand-money-bold-duotone'),
+                },
+              ],
+            },
+          ]
+        : []),
       // Chỉ Chủ quán quản lý tài khoản, quán, nhật ký (backend cũng chặn API).
       ...(isOwner
         ? [

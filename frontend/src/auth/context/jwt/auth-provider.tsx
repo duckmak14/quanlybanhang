@@ -33,6 +33,10 @@ const DEV_USER: AuthUser = {
     lateGraceMinutes: 5,
     earlyCheckinMinutes: 60,
     defaultLeaveDays: 12,
+    standardWorkdays: 26,
+    overtimeMultiplier: 1,
+    latePenaltyAmount: 0,
+    absencePenaltyAmount: 0,
   },
   shops: [{ id: 'dev', name: 'Quán chính' }],
 };
