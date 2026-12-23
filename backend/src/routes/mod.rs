@@ -168,6 +168,7 @@ fn api() -> Router<AppState> {
             "/employees/{id}/pay-rates",
             get(pay_inputs::list_rates).post(pay_inputs::create_rate),
         )
+        .route("/pay-rates", get(pay_inputs::list_current_rates))
         .route("/pay-rates/{id}", delete(pay_inputs::delete_rate))
         .route(
             "/allowance-types",
@@ -178,6 +179,7 @@ fn api() -> Router<AppState> {
             "/employees/{id}/allowances",
             get(pay_inputs::list_allowances).post(pay_inputs::create_allowance),
         )
+        .route("/employee-allowances/{id}", delete(pay_inputs::delete_allowance))
         .route(
             "/pay-adjustments",
             get(pay_inputs::list_adjustments).post(pay_inputs::create_adjustment),

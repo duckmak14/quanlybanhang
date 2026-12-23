@@ -248,6 +248,8 @@ export const endpoints = {
   },
   /** Lương: dữ liệu đầu vào (chỉ Chủ quán). Dữ liệu thuộc tháng đã chốt → 409 `payroll_locked`. */
   pay: {
+    /** Mức đang áp dụng của mọi người. */
+    currentRates: '/api/pay-rates',
     /** Lịch sử mức lương / thêm mức. */
     rates: (userId: string) => `/api/employees/${userId}/pay-rates`,
     rate: (id: string) => `/api/pay-rates/${id}`,
@@ -255,6 +257,7 @@ export const endpoints = {
     allowanceType: (id: string) => `/api/allowance-types/${id}`,
     /** Phụ cấp của người (cả lịch sử) / gán, đổi, dừng. */
     allowances: (userId: string) => `/api/employees/${userId}/allowances`,
+    allowance: (id: string) => `/api/employee-allowances/${id}`,
     /** Thưởng / phạt tay (`?month=yyyy-mm&userId=`). */
     adjustments: '/api/pay-adjustments',
     voidAdjustment: (id: string) => `/api/pay-adjustments/${id}/void`,

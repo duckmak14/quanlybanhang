@@ -1,6 +1,7 @@
 //! Dữ liệu đầu vào của lương (docs/plans/payroll.md mục 4, T1), **chỉ Chủ quán** (Q13):
-//! - `/employees/{id}/pay-rates`, `/pay-rates/{id}`: lịch sử mức lương (thêm, xoá).
-//! - `/allowance-types`: danh mục phụ cấp; `/employees/{id}/allowances`: phụ cấp của người (`amount = 0` = dừng).
+//! - `/employees/{id}/pay-rates`, `/pay-rates/{id}`: lịch sử mức lương (thêm, xoá); `/pay-rates`: mức hiện tại mọi người.
+//! - `/allowance-types`: danh mục phụ cấp; `/employees/{id}/allowances`: phụ cấp của người (`amount = 0` = dừng);
+//!   `/employee-allowances/{id}`: xoá dòng gán nhầm.
 //! - `/pay-adjustments`: thưởng / phạt tay; `/salary-advances`: ứng lương (huỷ có lý do, không xoá).
 //!
 //! Dữ liệu thuộc tháng đã chốt: 409 `payroll_locked` (`payroll_lock`), kiểm sau khi khoá và trước khi ghi. Người đã bị
@@ -128,6 +129,24 @@ async fn fetch_rate(tx: &mut Tx, id: Uuid) -> AppResult<PayRateDto> {
         .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| AppError::NotFound("Không tìm thấy mức lương.".to_owned()))
+}
+
+/// Mức đang áp dụng hôm nay (ngày kinh doanh) của mọi người, kể cả người đã khoá. Chưa có mức nào tới hiệu lực thì không
+/// có trong danh sách.
+pub async fn list_current_rates(
+    current: CurrentUser,
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<PayRateDto>>> {
+    current.require_owner()?;
+    let mut tx = db::tenant_tx(&state.pool, current.tenant_id).await?;
+    let rows = sqlx::query_as(AssertSqlSafe(format!(
+        "{SELECT_RATE} WHERE r.id IN (SELECT DISTINCT ON (user_id) id FROM pay_rates \
+           WHERE effective_from <= business_date(now()) ORDER BY user_id, effective_from DESC) ORDER BY r.user_id"
+    )))
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
 }
 
 /// Mới nhất trước.
@@ -394,6 +413,18 @@ const SELECT_ALLOWANCE: &str = "SELECT a.id, a.user_id, a.allowance_type_id, t.n
      FROM employee_allowances a JOIN allowance_types t ON t.id = a.allowance_type_id \
      JOIN users c ON c.id = a.created_by";
 
+async fn fetch_allowance(tx: &mut Tx, id: Uuid) -> AppResult<EmployeeAllowanceDto> {
+    sqlx::query_as(AssertSqlSafe(format!("{SELECT_ALLOWANCE} WHERE a.id = $1")))
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(allowance_not_found)
+}
+
+fn allowance_not_found() -> AppError {
+    AppError::NotFound("Không tìm thấy phụ cấp của nhân viên.".to_owned())
+}
+
 /// Cả lịch sử: theo thứ tự loại phụ cấp, trong mỗi loại mới nhất trước.
 pub async fn list_allowances(
     current: CurrentUser,
@@ -459,15 +490,39 @@ pub async fn create_allowance(
     .execute(&mut *tx)
     .await
     .map_err(unique_as("Nhân viên đã có mức phụ cấp này áp dụng từ ngày đã chọn."))?;
-    let created: EmployeeAllowanceDto = sqlx::query_as(AssertSqlSafe(format!("{SELECT_ALLOWANCE} WHERE a.id = $1")))
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let created = fetch_allowance(&mut tx, id).await?;
     let label = format!("{name} · {} · {}", kind.name, dmy(from));
     let target = ("allowance.create", "employee_allowance");
     record_created(&mut tx, &current, target, id, label, &created).await?;
     tx.commit().await?;
     Ok(Json(created))
+}
+
+/// Xoá dòng gán nhầm: dòng liền trước cùng loại (nếu có) áp dụng trở lại. Muốn dừng phụ cấp thì thêm dòng 0 đ.
+pub async fn delete_allowance(
+    current: CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    current.require_owner()?;
+    let mut tx = db::tenant_tx(&state.pool, current.tenant_id).await?;
+    let allowance = fetch_allowance(&mut tx, id).await?;
+    ensure_open_from(&mut tx, allowance.effective_from).await?;
+    let deleted = sqlx::query("DELETE FROM employee_allowances WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if deleted.rows_affected() == 0 {
+        // Người khác vừa xoá xong.
+        return Err(allowance_not_found());
+    }
+    let name = path_user(&mut tx, allowance.user_id).await?;
+    let label = format!("{name} · {} · {}", allowance.type_name, dmy(allowance.effective_from));
+    let changes = audit::diff(Some(&audit::json_of(&allowance)), None, &AUDIT_IGNORED);
+    let entry = Entry::user(&current, "allowance.delete", "employee_allowance", id, label).changes(changes);
+    audit::record(&mut tx, &entry).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ----------------------------------------------------------------------

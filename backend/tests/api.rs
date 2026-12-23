@@ -6842,6 +6842,7 @@ struct PaySeed {
     staff: String,
     rate: String,
     kind: String,
+    allowance: String,
     adjustment: String,
     advance: String,
 }
@@ -6863,7 +6864,7 @@ async fn seed_pay(ctx: &Ctx, t: &Tenant, staff: &str) -> PaySeed {
         json!({ "name": "Ăn trưa", "basis": "per_workday" }),
     )
     .await;
-    ok_post(
+    let allowance = ok_post(
         ctx,
         o,
         &format!("/api/employees/{staff}/allowances"),
@@ -6888,6 +6889,7 @@ async fn seed_pay(ctx: &Ctx, t: &Tenant, staff: &str) -> PaySeed {
         staff: staff.to_owned(),
         rate: id_of(&rate),
         kind: id_of(&kind),
+        allowance: id_of(&allowance),
         adjustment: id_of(&adjustment),
         advance: id_of(&advance),
     }
@@ -6899,6 +6901,7 @@ fn pay_calls(s: &PaySeed) -> Vec<(Method, String, Option<Value>)> {
         staff,
         rate,
         kind,
+        allowance,
         adjustment,
         advance,
     } = s;
@@ -6921,6 +6924,7 @@ fn pay_calls(s: &PaySeed) -> Vec<(Method, String, Option<Value>)> {
             format!("/api/employees/{staff}/allowances"),
             Some(json!({ "allowanceTypeId": kind, "amount": 1, "effectiveFrom": "2026-11-02" })),
         ),
+        (Method::DELETE, format!("/api/employee-allowances/{allowance}"), None),
         (
             Method::POST,
             format!("/api/pay-adjustments/{adjustment}/void"),
@@ -6987,6 +6991,8 @@ async fn payroll_tables_are_isolated() {
     }
     let (_, types) = get(&ctx, &b.owner_token, "/api/allowance-types").await;
     assert_eq!(types, json!([]));
+    let (status, rates) = get(&ctx, &b.owner_token, "/api/pay-rates").await;
+    assert_eq!((status, rates), (StatusCode::OK, json!([])));
     for path in ["pay-adjustments", "salary-advances"] {
         let (status, list) = get(
             &ctx,
@@ -7081,6 +7087,7 @@ async fn payroll_inputs_are_owner_only() {
 
     let mut calls = pay_calls(&s);
     calls.extend([
+        (Method::GET, "/api/pay-rates".to_owned(), None),
         (Method::GET, "/api/allowance-types".to_owned(), None),
         (
             Method::POST,
@@ -7336,6 +7343,7 @@ async fn locked_payroll_month_blocks_inputs() {
     let adjust = |month: &str| json!({ "userId": staff, "month": month, "amount": 1, "reason": "x" });
     let advance = |on: &str| json!({ "userId": staff, "advancedOn": on, "amount": 1 });
     let delete = format!("/api/pay-rates/{}", s.rate);
+    let delete_allowance = format!("/api/employee-allowances/{}", s.allowance);
     let void_adjustment = format!("/api/pay-adjustments/{}/void", s.adjustment);
     let void_advance = format!("/api/salary-advances/{}/void", s.advance);
     let reason = json!({ "reason": "x" });
@@ -7348,6 +7356,7 @@ async fn locked_payroll_month_blocks_inputs() {
         assert_locked(post(&ctx, o, &allowances, assign(from)).await, m);
     }
     assert_locked(owner_call(&ctx, &t, Method::DELETE, &delete, None).await, m);
+    assert_locked(owner_call(&ctx, &t, Method::DELETE, &delete_allowance, None).await, m);
     assert_locked(post(&ctx, o, "/api/pay-adjustments", adjust("2026-11")).await, m);
     assert_locked(post(&ctx, o, "/api/salary-advances", advance("2026-11-01")).await, m);
     assert_locked(post(&ctx, o, "/api/salary-advances", advance("2026-11-30")).await, m);
@@ -7371,10 +7380,67 @@ async fn locked_payroll_month_blocks_inputs() {
     // Mở lại kỳ: sửa được hết.
     set_payroll_run(&ctx, &t, "2026-11", "reopened").await;
     ok_post(&ctx, o, &rates, rate("2026-10-15")).await;
-    let (status, _) = owner_call(&ctx, &t, Method::DELETE, &delete, None).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    for path in [&delete, &delete_allowance] {
+        let (status, _) = owner_call(&ctx, &t, Method::DELETE, path, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{path}");
+    }
     ok_post(&ctx, o, &void_adjustment, reason.clone()).await;
     ok_post(&ctx, o, &void_advance, reason).await;
+}
+
+/// Mức hiện tại: dòng mới nhất đã tới hiệu lực theo ngày kinh doanh; xoá phụ cấp gán nhầm rồi nhập lại đúng ngày.
+#[tokio::test]
+async fn current_pay_rates_and_allowance_delete() {
+    let Some(ctx) = setup().await else { return };
+    let t = new_tenant(&ctx).await;
+    let o = t.owner_token.as_str();
+    let mut staff = Vec::new();
+    for name in ["nv1", "nv2", "nv3", "nv4"] {
+        staff.push(create_staff(&ctx, o, name, vec![]).await.0);
+    }
+    let today = business_today(&ctx, &t).await;
+    let day = |offset: i64| (today + chrono::Duration::days(offset)).to_string();
+    // nv1: cũ → hôm nay → mai; nv2: chỉ có mức cũ, bị khoá tài khoản; nv3: chỉ có mức từ mai; nv4: chưa có mức.
+    for (who, amount, offset) in [(0, 3, 1), (0, 2, 0), (0, 1, -30), (1, 4, -1), (2, 5, 1)] {
+        let path = format!("/api/employees/{}/pay-rates", staff[who]);
+        let body = json!({ "kind": "hourly", "amount": amount, "effectiveFrom": day(offset) });
+        ok_post(&ctx, o, &path, body).await;
+    }
+    let (status, _) = patch(
+        &ctx,
+        o,
+        &format!("/api/users/{}", staff[1]),
+        json!({ "disabled": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, list) = get(&ctx, o, "/api/pay-rates").await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 2, "{list:?}");
+    for (who, amount, offset) in [(0, 2, 0), (1, 4, -1)] {
+        let row = list.iter().find(|r| r["userId"] == staff[who]).unwrap();
+        assert_eq!(
+            (&row["amount"], &row["effectiveFrom"]),
+            (&json!(amount), &json!(day(offset)))
+        );
+    }
+
+    let s = seed_pay(&ctx, &t, &staff[3]).await;
+    let path = format!("/api/employee-allowances/{}", s.allowance);
+    let (status, _) = owner_call(&ctx, &t, Method::DELETE, &path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = owner_call(&ctx, &t, Method::DELETE, &path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let allowances = format!("/api/employees/{}/allowances", staff[3]);
+    let body = json!({ "allowanceTypeId": s.kind, "amount": 35_000, "effectiveFrom": "2026-11-01" });
+    ok_post(&ctx, o, &allowances, body).await;
+    let (_, list) = get(&ctx, o, &allowances).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["amount"], 35_000);
+    let (_, log) = get(&ctx, o, "/api/audit-log?action=allowance.delete").await;
+    assert_eq!(log["items"].as_array().unwrap().len(), 1);
+    assert_eq!(log["items"][0]["changes"]["amount"], json!({ "from": 30_000 }));
 }
 
 /// Chốt lương đang chạy (giữ khoá dòng `tenants`): lượt nhập phải chờ, rồi thấy kỳ vừa chốt → 409.

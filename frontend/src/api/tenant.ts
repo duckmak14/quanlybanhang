@@ -1117,6 +1117,15 @@ export function useStockReport(filter: ReportFilter | null) {
 // ----------------------------------------------------------------------
 // Lương: dữ liệu đầu vào (chỉ Chủ quán; tham số `null` thì không gọi, tránh 403). Dữ liệu thuộc tháng đã chốt → 409.
 
+/** Mức đang áp dụng hôm nay của mọi người; ai chưa có mức tới hiệu lực thì không có dòng. */
+export function useCurrentPayRates(enabled: boolean) {
+  const { data, error, isLoading, mutate } = useSWR<PayRate[]>(
+    enabled ? endpoints.pay.currentRates : null,
+    fetcher
+  );
+  return { currentRates: data ?? [], error, isLoading, mutate };
+}
+
 /** Lịch sử mức lương của một người, mới nhất trước. */
 export function usePayRates(userId: string | null) {
   const { data, error, isLoading, mutate } = useSWR<PayRate[]>(
@@ -1182,6 +1191,11 @@ export async function createEmployeeAllowance(
 ) {
   const res = await axios.post<EmployeeAllowance>(endpoints.pay.allowances(userId), input);
   return res.data;
+}
+
+/** Xoá dòng gán nhầm: mức trước đó cùng loại áp dụng trở lại. Muốn dừng phụ cấp thì thêm dòng `amount = 0`. */
+export async function deleteEmployeeAllowance(id: string) {
+  await axios.delete(endpoints.pay.allowance(id));
 }
 
 /** Thưởng / phạt tay của tháng (`yyyy-mm`), kể cả khoản đã huỷ. */
