@@ -95,6 +95,33 @@ describe('Nhãn nhật ký', () => {
     ).toBe('Trạng thái: approved → cancelled; Số ca trả lại: 2');
   });
 
+  it('nhãn lương: hành động, đối tượng, trường; "kind" khác nghĩa với đơn nghỉ', () => {
+    expect(auditActionLabel('pay_rate.create')).toBe('Thêm mức lương');
+    expect(auditActionLabel('allowance.delete')).toBe('Xoá dòng phụ cấp');
+    expect(auditActionLabel('advance.void')).toBe('Huỷ khoản ứng lương');
+    expect(auditActionLabel('payroll.lock')).toBe('Chốt lương tháng');
+    [
+      'pay_rate',
+      'allowance_type',
+      'employee_allowance',
+      'pay_adjustment',
+      'salary_advance',
+    ].forEach((t) => expect(AUDIT_TARGET_TYPES[t]).toBeTruthy());
+    expect(
+      summarizeAuditChanges('pay_rate.create', {
+        kind: { to: 'hourly' },
+        amount: { to: 25000 },
+        effectiveFrom: { to: '2026-12-01' },
+      })
+    ).toBe('Cách tính lương: hourly; Số tiền (đ): 25000; Áp dụng từ: 2026-12-01');
+    expect(summarizeAuditChanges('leave.approve', { kind: { to: 'annual' } })).toBe(
+      'Loại nghỉ: annual'
+    );
+    expect(
+      summarizeAuditChanges('tenant.update_settings', { latePenaltyAmount: { from: 0, to: 20000 } })
+    ).toBe('Phạt muộn / sớm (đ / lần): 0 → 20000');
+  });
+
   it('giá trị dài bị cắt', () => {
     expect(formatAuditValue('x'.repeat(100), 10)).toBe(`${'x'.repeat(9)}…`);
   });

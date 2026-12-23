@@ -47,6 +47,20 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   'leave.approve': 'Duyệt đơn nghỉ',
   'leave.reject': 'Từ chối đơn nghỉ',
   'leave.cancel': 'Huỷ đơn nghỉ đã duyệt',
+  'pay_rate.create': 'Thêm mức lương',
+  'pay_rate.delete': 'Xoá mức lương',
+  'allowance_type.create': 'Tạo loại phụ cấp',
+  'allowance_type.update': 'Sửa loại phụ cấp',
+  'allowance.create': 'Gán / đổi / dừng phụ cấp',
+  'allowance.delete': 'Xoá dòng phụ cấp',
+  'pay_adjustment.create': 'Thêm thưởng / phạt',
+  'pay_adjustment.void': 'Huỷ thưởng / phạt',
+  'advance.create': 'Ghi ứng lương',
+  'advance.void': 'Huỷ khoản ứng lương',
+  'payroll.lock': 'Chốt lương tháng',
+  'payroll.reopen': 'Mở lại kỳ lương',
+  'payroll.pay': 'Đánh dấu đã trả lương',
+  'payroll.unpay': 'Bỏ đánh dấu đã trả lương',
 };
 
 /** Nguồn khác `web`: ghi chú dưới tên người làm. */
@@ -71,6 +85,13 @@ export const AUDIT_TARGET_TYPES: Record<string, string> = {
   shift: 'Ca làm',
   attendance: 'Lượt chấm công',
   leave_request: 'Đơn nghỉ',
+  pay_rate: 'Mức lương',
+  allowance_type: 'Loại phụ cấp',
+  employee_allowance: 'Phụ cấp nhân viên',
+  pay_adjustment: 'Thưởng / phạt',
+  salary_advance: 'Ứng lương',
+  payroll_run: 'Kỳ lương',
+  payslip: 'Phiếu lương',
 };
 
 const LOGIN_FAILED_REASONS: Record<string, string> = {
@@ -181,11 +202,36 @@ const FIELD_LABELS: Record<string, string> = {
   decisionNote: 'Ghi chú duyệt / huỷ',
   markedShifts: 'Số ca đánh dấu nghỉ',
   freedShifts: 'Số ca trả lại',
+  standardWorkdays: 'Công chuẩn (ngày / tháng)',
+  overtimeMultiplier: 'Hệ số làm thêm',
+  latePenaltyAmount: 'Phạt muộn / sớm (đ / lần)',
+  absencePenaltyAmount: 'Phạt vắng (đ / ca)',
+  amount: 'Số tiền (đ)',
+  effectiveFrom: 'Áp dụng từ',
+  basis: 'Cách tính',
+  typeName: 'Phụ cấp',
+  month: 'Tháng',
+  advancedOn: 'Ngày ứng',
+  payslipCount: 'Số phiếu',
+  gross: 'Tổng thu nhập (đ)',
+  deductions: 'Khấu trừ (đ)',
+  advances: 'Ứng (đ)',
+  carriedDebt: 'Ứng còn nợ (đ)',
+  net: 'Thực lĩnh (đ)',
+  paidAt: 'Trả lúc',
+  paidMethod: 'Cách trả',
+};
+
+/** Trường trùng tên nhưng khác nghĩa theo hành động: hành động → trường → nhãn. */
+const ACTION_FIELD_LABELS: Record<string, Record<string, string>> = {
+  'pay_rate.create': { kind: 'Cách tính lương' },
+  'pay_rate.delete': { kind: 'Cách tính lương' },
 };
 
 export const auditActionLabel = (action: string) => AUDIT_ACTIONS[action] ?? action;
 
-export const auditFieldLabel = (key: string) => FIELD_LABELS[key] ?? key;
+export const auditFieldLabel = (key: string, action = '') =>
+  ACTION_FIELD_LABELS[action]?.[key] ?? FIELD_LABELS[key] ?? key;
 
 /** Giá trị gọn trên một dòng: chuỗi giữ nguyên, null là "—", mảng / object dạng JSON, cắt bớt khi dài. */
 export function formatAuditValue(value: unknown, max = 60): string {
@@ -213,7 +259,7 @@ export function summarizeAuditChanges(
   return keys
     .map((key) => {
       const c = changes[key];
-      const label = auditFieldLabel(key);
+      const label = auditFieldLabel(key, action);
       // `reason` (hỗ trợ của nền tảng) là chuỗi trơn, không có from / to.
       if (typeof c !== 'object' || c === null) return `${label}: ${formatAuditValue(c)}`;
       if (!('from' in c)) return `${label}: ${formatAuditValue(c.to)}`;
