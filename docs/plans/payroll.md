@@ -361,3 +361,35 @@ Chỉ frontend. **Không sửa** `types/api.ts`, `utils/axios.ts`, `api/tenant.t
 ### 10.4 Đã thử
 Backend thật, DB `qlbh_test_payroll`, cửa hàng thử `t3pay8b9d` (owner / manager / nvan / binh / dao). Tháng đã chốt thử bằng một dòng
 `payroll_runs` chèn tay (đã xoá), **chưa chạy qua API chốt của T2**: T4 thử lại sau khi gộp.
+
+## 11. Bàn giao T4 (bảng lương, chốt, trả lương, phiếu lương)
+Chỉ frontend. **Không sửa** backend, `types/api.ts`, `utils/axios.ts`, nhãn nhật ký (đã đối chiếu với mục 9.2 và xem trên màn Nhật ký: khớp).
+
+### 11.1 File chính
+- Route `/dashboard/payroll/monthly` (Bảng lương tháng, tháng nằm trên URL `?month=yyyy-mm`), `/dashboard/my-payslips` (Phiếu lương của tôi).
+- `sections/payroll/run-utils.ts`: hàm thuần (khoá nút chốt / mở lại, 8 loại vấn đề và liên kết, gộp dòng phiếu, nội dung chuyển khoản, cột
+  CSV), test ở `__tests__/run-utils.test.ts`.
+- `view/payroll-month-view.tsx`, `run-dialogs.tsx` (chốt, mở lại, thưởng / phạt, trả lương, bỏ đã trả, xem phiếu), `payslip-detail.tsx`
+  (dùng chung cho Chủ quán và nhân viên), `view/my-payslips-view.tsx`.
+- `sections/payroll/components.tsx`: `PayrollLockedAlert` (dải cảnh báo ở Chấm công, Đơn nghỉ, Bảng công; không nêu số tiền),
+  `MonthlyPayrollLink` (gắn trong lỗi 409 `payroll_locked` và ở Ứng lương).
+- Dùng chung: `TransferQr` chuyển từ `payment-dialog.tsx` sang `checkout/components.tsx`; `CsvButton` nhận `label`.
+- Mở sẵn bộ lọc từ liên kết: Chấm công `?tab=manage&from=&to=&shop=`, Đơn nghỉ `?tab=decide`, Ứng lương `?month=`.
+
+### 11.2 Quyết định khi làm
+- **Nội dung chuyển khoản là `Luong MM-YYYY <tên không dấu>`**, tối đa 25 ký tự: `sanitizePurpose` có sẵn bỏ dấu `/`, nên dùng `-` thay `/` của Q29.
+- Mặc định mở tháng hiện tại (số dự tính). "Kiểm trước khi chốt" mở được lúc nào cũng được, chỉ nút Chốt bên trong bị khoá kèm lý do.
+  Còn vấn đề thì phải tích "đã xem" mới chốt được.
+- `paidAt` chỉ gửi khi người dùng đổi giờ; không đổi thì lấy giờ máy chủ. Thực lĩnh 0 đ hoặc thiếu / sai STK: không có mã QR, nêu lý do.
+- Lương tháng / phụ cấp tháng làm không trọn tháng hiện "16 ngày · mức X đ / tháng" vì `rate` là mức của cả tháng, không phải đơn giá ngày.
+- Thực lĩnh khác tổng các dòng (khấu trừ / ứng vượt lương) thì phiếu có câu giải thích.
+- CSV bảng công: mỗi người một dòng ở mỗi quán; ngày nghỉ là của mọi quán nên lặp lại (ghi trong tên cột). Cột khấu trừ trong CSV là số dương.
+
+### 11.3 Đã thử
+Backend thật, DB `qlbh_test_payroll`, cửa hàng thử `t4payb250` (2 quán; owner / manager / nv.an / binh / chi / dung; `em` đã khoá), tháng 11/2026.
+- Ví dụ mục 3 qua API: An 3.765.000 đ (k = 1,5), Bình 7.087.500 đ (k = 1,0), khớp plan.
+- Trên giao diện: nháp → phạt rồi huỷ → kiểm → chốt → VietQR, đã trả → mở lại bị khoá → bỏ đã trả → mở lại → sửa công và mức lương của Chi → chốt lại
+  (tổng thực lĩnh 16.071.250 → 16.335.250 đ). Tháng 10 bị khoá chốt vì tháng 11 đang chốt; tháng đang chạy bị khoá chốt.
+- Nhân viên: xem phiếu và khoản ứng của mình, API bảng lương 403. Quản lý: bị chặn ở Bảng lương, thấy cảnh báo không kèm số tiền.
+- Ghi ứng và xoá mức lương vào tháng đã chốt: 409, có liên kết sang Bảng lương tháng.
+- Vấn đề `unapproved_attendance`, `missing_left_on`, `payslip_skipped` chỉ có unit test, chưa tạo được bằng dữ liệu thật.

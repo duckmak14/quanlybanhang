@@ -1031,6 +1031,11 @@ export function useShopTimesheet(shopId: string | null, month: string | null) {
   return { timesheet: data ?? null, error, isLoading, mutate };
 }
 
+/** Bảng công một quán, gọi khi bấm xuất CSV (không giữ trong bộ nhớ đệm). */
+export function fetchShopTimesheet(shopId: string, month: string): Promise<ShopTimesheet> {
+  return fetcher(withQuery(endpoints.timesheets.shop(shopId), { month }));
+}
+
 /** Bảng công tháng của tôi (mọi quán), kèm lượt chấm và ca vắng. */
 export function useMyTimesheet(month: string | null) {
   const { data, error, isLoading, mutate } = useSWR<MyTimesheet>(
@@ -1274,13 +1279,13 @@ export function usePayroll(month: string | null) {
   return { payroll: data ?? null, error, isLoading, mutate };
 }
 
-/** Vấn đề trước khi chốt; tháng đã chốt thì rỗng. */
+/** Vấn đề trước khi chốt; tháng đã chốt thì rỗng. `isValidating`: đang tải lại, danh sách có thể là bản cũ. */
 export function usePayrollIssues(month: string | null) {
-  const { data, error, isLoading, mutate } = useSWR<{ month: string; issues: PayrollIssue[] }>(
+  const { data, error, isLoading, isValidating, mutate } = useSWR<{ month: string; issues: PayrollIssue[] }>(
     month ? endpoints.payroll.issues(month) : null,
     fetcher
   );
-  return { issues: data?.issues ?? [], error, isLoading, mutate };
+  return { issues: data?.issues ?? [], error, isLoading, isValidating, mutate };
 }
 
 /** Tải lại bảng lương / vấn đề và danh sách thưởng phạt, ứng (cờ `locked`) đang mở. */

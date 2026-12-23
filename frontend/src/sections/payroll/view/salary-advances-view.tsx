@@ -16,6 +16,8 @@ import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import TableContainer from '@mui/material/TableContainer';
 
+import { useSearchParams } from 'src/routes/hooks';
+
 import {
   useSalaryAdvances,
   voidSalaryAdvance,
@@ -30,19 +32,13 @@ import { useSnackbar } from 'src/components/snackbar';
 import type { Me, SalaryAdvance, EmployeePayRate } from 'src/types/api';
 
 import { fullDate } from '../../hr/utils';
+import { parseMonth } from '../run-utils';
 import { formatMoney } from '../../reports/utils';
 import { businessToday } from '../../checkout/utils';
 import { TOUCH_SX } from '../../inventory/components';
 import { MoneyField } from '../../checkout/components';
 import { monthOf, monthLabel } from '../../hr/work-utils';
 import { StatCard, LoadState } from '../../reports/components';
-import {
-  DateField,
-  MonthStepper,
-  PersonSelect,
-  PayActionDialog,
-  PayrollOwnerPage,
-} from '../components';
 import {
   advanceError,
   PAY_TEXT_MAX,
@@ -51,6 +47,14 @@ import {
   type AdvanceForm,
   defaultAdvanceDate,
 } from '../utils';
+import {
+  DateField,
+  MonthStepper,
+  PersonSelect,
+  PayActionDialog,
+  PayrollOwnerPage,
+  MonthlyPayrollLink,
+} from '../components';
 
 // ----------------------------------------------------------------------
 
@@ -69,7 +73,8 @@ export function SalaryAdvancesView() {
 function AdvancesPanel({ user }: { user: Me }) {
   const { enqueueSnackbar } = useSnackbar();
   const today = businessToday(new Date(), user.tenant.timezone, user.tenant.dayStartHour);
-  const [month, setMonth] = useState(() => monthOf(today));
+  const search = useSearchParams();
+  const [month, setMonth] = useState(() => parseMonth(search.get('month'), monthOf(today)));
   const [userId, setUserId] = useState('');
   const [adding, setAdding] = useState(false);
   const [voiding, setVoiding] = useState<SalaryAdvance | null>(null);
@@ -114,7 +119,7 @@ function AdvancesPanel({ user }: { user: Me }) {
       {locked && (
         <Alert severity="warning" sx={{ mb: 2 }}>
           {monthLabel(month)} đã chốt lương nên chỉ xem được. Cần mở lại kỳ lương trước khi thêm
-          hoặc huỷ khoản ứng.
+          hoặc huỷ khoản ứng. <MonthlyPayrollLink month={month} />
         </Alert>
       )}
 

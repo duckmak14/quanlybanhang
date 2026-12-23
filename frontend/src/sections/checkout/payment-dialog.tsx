@@ -29,8 +29,8 @@ import type { Shop, Order, PaymentMethod } from 'src/types/api';
 
 import { useReceiptPrint } from './receipt';
 import type { PaymentDraft } from './utils';
-import { buildVietQr, isValidBankAccount } from './vietqr';
-import { QrCode, MoneyField, usePaperWidth, OpenShiftDialog, PaperWidthToggle } from './components';
+import { isValidBankAccount } from './vietqr';
+import { MoneyField, TransferQr, usePaperWidth, OpenShiftDialog, PaperWidthToggle } from './components';
 import {
   remaining,
   changeFor,
@@ -279,7 +279,12 @@ export function PaymentDialog({
 
                 {d.method === 'transfer' &&
                   (bankReady && d.amount && d.amount > 0 ? (
-                    <TransferQr shop={shop!} amount={d.amount} purpose={order.code} />
+                    <TransferQr
+                      account={shop!}
+                      amount={d.amount}
+                      purpose={order.code}
+                      note="Kiểm tra tiền đã về tài khoản rồi mới bấm xác nhận."
+                    />
                   ) : !bankReady ? (
                     <Alert severity="info">
                       Quán chưa khai tài khoản nhận tiền (màn Quán / chi nhánh) nên không có mã QR.
@@ -401,41 +406,6 @@ function CashPart({
             : 'Để trống nếu khách đưa vừa đủ'
         }
       />
-    </Stack>
-  );
-}
-
-function TransferQr({ shop, amount, purpose }: { shop: Shop; amount: number; purpose: string }) {
-  const text = buildVietQr({
-    bankBin: shop.bankBin!,
-    accountNo: shop.bankAccountNo!,
-    amount,
-    purpose,
-  });
-  return (
-    <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ alignItems: 'center' }}>
-      <Box
-        sx={{
-          p: 0.5,
-          bgcolor: '#fff',
-          borderRadius: 1,
-          border: (t) => `solid 1px ${t.palette.divider}`,
-        }}
-      >
-        <QrCode text={text} size={180} />
-      </Box>
-      <Stack spacing={0.5} sx={{ minWidth: 0 }}>
-        <Typography variant="subtitle2">Quét bằng app ngân hàng</Typography>
-        <Typography variant="body2">{shop.bankAccountName || '—'}</Typography>
-        <Typography variant="body2">
-          STK {shop.bankAccountNo} · BIN {shop.bankBin}
-        </Typography>
-        <Typography variant="body2">Số tiền: {money(amount)}</Typography>
-        <Typography variant="body2">Nội dung: {purpose}</Typography>
-        <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-          Kiểm tra tiền đã về tài khoản rồi mới bấm xác nhận.
-        </Typography>
-      </Stack>
     </Stack>
   );
 }

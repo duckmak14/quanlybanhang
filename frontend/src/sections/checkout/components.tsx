@@ -3,6 +3,7 @@
 import qrcode from 'qrcode-generator';
 import { useMemo, useState } from 'react';
 
+import Box from '@mui/material/Box';
 import Stack from '@mui/material/Stack';
 import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
@@ -21,6 +22,7 @@ import { useSnackbar } from 'src/components/snackbar';
 
 import type { CashShift } from 'src/types/api';
 
+import { buildVietQr } from './vietqr';
 import type { PaperWidth } from './utils';
 import { MAX_CASH, parseMoney, PAPER_WIDTH_KEY, parsePaperWidth } from './utils';
 
@@ -109,6 +111,56 @@ export function QrCode({ text, size = 200 }: { text: string; size?: number | str
       <rect x={-quiet} y={-quiet} width={box} height={box} fill="#fff" />
       <path d={path} fill="#000" />
     </svg>
+  );
+}
+
+/** Mã VietQR kèm thông tin để đối chiếu; `account` phải qua `isValidBankAccount` trước. */
+export function TransferQr({
+  account,
+  amount,
+  purpose,
+  note,
+}: {
+  account: {
+    bankBin: string | null;
+    bankAccountNo: string | null;
+    bankAccountName: string | null;
+  };
+  amount: number;
+  purpose: string;
+  note: string;
+}) {
+  const text = buildVietQr({
+    bankBin: account.bankBin!,
+    accountNo: account.bankAccountNo!,
+    amount,
+    purpose,
+  });
+  return (
+    <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ alignItems: 'center' }}>
+      <Box
+        sx={{
+          p: 0.5,
+          bgcolor: '#fff',
+          borderRadius: 1,
+          border: (t) => `solid 1px ${t.palette.divider}`,
+        }}
+      >
+        <QrCode text={text} size={180} />
+      </Box>
+      <Stack spacing={0.5} sx={{ minWidth: 0 }}>
+        <Typography variant="subtitle2">Quét bằng app ngân hàng</Typography>
+        <Typography variant="body2">{account.bankAccountName || '—'}</Typography>
+        <Typography variant="body2">
+          STK {account.bankAccountNo} · BIN {account.bankBin}
+        </Typography>
+        <Typography variant="body2">Số tiền: {amount.toLocaleString('vi-VN')} đ</Typography>
+        <Typography variant="body2">Nội dung: {purpose}</Typography>
+        <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+          {note}
+        </Typography>
+      </Stack>
+    </Stack>
   );
 }
 

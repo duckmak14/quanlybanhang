@@ -2,6 +2,7 @@
 
 import { useState, type ReactNode } from 'react';
 
+import Link from '@mui/material/Link';
 import Alert from '@mui/material/Alert';
 import Stack from '@mui/material/Stack';
 import Button from '@mui/material/Button';
@@ -17,6 +18,7 @@ import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
 
 import { paths } from 'src/routes/paths';
+import { RouterLink } from 'src/routes/components';
 
 import { errorMessage } from 'src/api/tenant';
 import { useAuthContext } from 'src/auth/hooks';
@@ -30,6 +32,7 @@ import { type Me, ROLE_LABELS, type EmployeePayRate } from 'src/types/api';
 import { TOUCH_SX } from '../inventory/components';
 import { PAY_TEXT_MAX, isPayrollLocked } from './utils';
 import { addMonths, monthLabel } from '../hr/work-utils';
+import { lockedMonthOf, monthlyPayrollHref } from './run-utils';
 
 // ----------------------------------------------------------------------
 // Dùng chung cho các màn Lương (T3, T4).
@@ -136,6 +139,45 @@ export function PersonSelect({
   );
 }
 
+/** Liên kết sang Bảng lương tháng, mở sẵn `month`. */
+export function MonthlyPayrollLink({ month }: { month?: string | null }) {
+  return (
+    <Link component={RouterLink} href={monthlyPayrollHref(month)} sx={{ fontWeight: 600 }}>
+      Mở Bảng lương tháng
+    </Link>
+  );
+}
+
+/**
+ * Dải cảnh báo ở Chấm công, Đơn nghỉ, Bảng công khi tháng đã chốt lương (Q12). Không nêu số tiền: Quản lý và Nhân viên
+ * cũng thấy. `months`: `yyyy-mm`, rỗng thì không hiện; `title`: thay câu đầu khi không biết đúng tháng nào.
+ */
+export function PayrollLockedAlert({
+  months = [],
+  title,
+  what = 'Sửa ở đây không tự vào lương.',
+}: {
+  months?: string[];
+  title?: string;
+  what?: string;
+}) {
+  const { user } = useAuthContext();
+  if (!months.length && !title) return null;
+  return (
+    <Alert severity="warning">
+      {title ?? `${months.map(monthLabel).join(', ')} đã chốt lương.`} {what}{' '}
+      {user?.role === 'Owner' ? (
+        <>
+          Muốn tính lại thì mở lại kỳ lương, hoặc thêm thưởng / phạt vào tháng sau.{' '}
+          <MonthlyPayrollLink month={months[months.length - 1]} />
+        </>
+      ) : (
+        'Cần tính lại lương thì báo Chủ quán.'
+      )}
+    </Alert>
+  );
+}
+
 /** Lỗi khi ghi dữ liệu lương. Tháng đã chốt: backend nêu tháng và cách xử lý, ở đây thêm `lockedHint` nếu cần. */
 export function PayErrorAlert({ error, lockedHint }: { error: unknown; lockedHint?: string }) {
   if (!error) return null;
@@ -144,7 +186,7 @@ export function PayErrorAlert({ error, lockedHint }: { error: unknown; lockedHin
     <Alert severity="warning">
       <AlertTitle>Kỳ lương đã chốt</AlertTitle>
       {errorMessage(error)}
-      {lockedHint && ` ${lockedHint}`}
+      {lockedHint && ` ${lockedHint}`} <MonthlyPayrollLink month={lockedMonthOf(error)} />
     </Alert>
   );
 }
@@ -162,6 +204,7 @@ export function PayActionDialog({
   disabled,
   withReason,
   lockedHint,
+  maxWidth = 'xs',
   onSubmit,
   onClose,
 }: {
@@ -172,6 +215,7 @@ export function PayActionDialog({
   disabled?: boolean;
   withReason?: boolean;
   lockedHint?: string;
+  maxWidth?: 'xs' | 'sm';
   onSubmit: (reason: string) => Promise<void>;
   onClose: () => void;
 }) {
@@ -192,7 +236,7 @@ export function PayActionDialog({
   };
 
   return (
-    <Dialog open onClose={busy ? undefined : onClose} fullWidth maxWidth="xs">
+    <Dialog open onClose={busy ? undefined : onClose} fullWidth maxWidth={maxWidth}>
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>
         <Stack spacing={2.5} sx={{ pt: 1 }}>
