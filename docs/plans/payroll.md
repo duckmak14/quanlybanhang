@@ -327,7 +327,6 @@ Nhật ký: `payroll.lock`, `payroll.reopen` (`targetType: payroll_run`, nhãn `
 - `payrollLocked` trên `Attendance` / `LeaveRequest` khai báo tuỳ chọn trong TS (dữ liệu mẫu của test cũ không có); backend luôn trả.
   Bảng công có cờ ở cấp ngoài cùng (`ShopTimesheet`, `MyTimesheet`).
 
-### 9.5 Cần Chủ dự án quyết định
-- **Phép năm nửa ngày của người theo giờ khi ca dài cả ngày.** Q7 trả theo giờ của ca bị đánh dấu, và duyệt đơn nửa ngày đánh dấu
-  trọn ca (theo giờ bắt đầu), nên ca 08:00–16:00 xin nghỉ sáng được trả đủ 8 giờ phép dù chỉ trừ 0,5 ngày phép. Đang làm đúng
-  theo plan. Phương án: nửa ngày tối đa 4 giờ.
+### 9.5 Đã quyết (2026-12-23)
+- **Phép năm nửa ngày của người theo giờ khi ca dài cả ngày: giữ theo giờ ca.** Duyệt đơn nửa ngày đánh dấu trọn ca (theo giờ bắt đầu),
+  nên ca 08:00–16:00 xin nghỉ sáng được trả đủ 8 giờ phép dù chỉ trừ 0,5 ngày phép. Chấp nhận, đúng Q7; không giới hạn 4 giờ.
